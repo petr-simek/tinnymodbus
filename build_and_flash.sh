@@ -4,11 +4,12 @@
 PORT="/dev/ttyUSB0"
 ADDR="4"
 FORCE_BUILD=0
+VARIANT="${VARIANT:-sht}"   # sht | ds | co2 (see make.sh)
 
 # Display usage if requested
 if [ "$1" == "-h" ] || [ "$1" == "--help" ]; then
-    echo "Usage: ./build_and_flash.sh [MODBUS_ID] [SERIAL_PORT] [--force]"
-    echo "Example: ./build_and_flash.sh 4 /dev/ttyACM0"
+    echo "Usage: [VARIANT=sht|ds|co2] ./build_and_flash.sh [MODBUS_ID] [SERIAL_PORT] [--force]"
+    echo "Example: VARIANT=co2 ./build_and_flash.sh 4 /dev/ttyACM0"
     echo "  --force  Force rebuild even if sources unchanged"
     exit 0
 fi
@@ -26,7 +27,7 @@ done
 # --- Check if sources changed since last build ---
 HASH_FILE="build/.srchash"
 src_hash() {
-    find main.c boot.c crt1.S make.sh libs/ devs/ \( -name '*.c' -o -name '*.h' -o -name '*.S' -o -name 'make.sh' \) 2>/dev/null | sort | xargs cat 2>/dev/null | grep -v 'SWVers' | shasum -a 256 | awk '{print $1}'
+    find main.c boot.c crt1.S make.sh libs/ devs/ \( -name '*.c' -o -name '*.h' -o -name '*.S' -o -name 'make.sh' \) 2>/dev/null | sort | xargs cat 2>/dev/null | grep -v 'SWVers' | { cat; echo "$VARIANT"; } | shasum -a 256 | awk '{print $1}'
 }
 CURRENT_HASH=$(src_hash)
 
@@ -43,9 +44,9 @@ fi
 
 if [ "$NEED_BUILD" -eq 1 ]; then
     echo "======================================"
-    echo " Building AVR firmware (via Docker)   "
+    echo " Building AVR firmware '$VARIANT' (via Docker)"
     echo "======================================"
-    docker run -it --rm -v "$PWD":/opt/src avr-last /bin/bash -c "cd /opt/src && ./make.sh"
+    docker run -it --rm -v "$PWD":/opt/src avr-last /bin/bash -c "cd /opt/src && ./make.sh $VARIANT"
     BUILD_STATUS=$?
 
     if [ $BUILD_STATUS -ne 0 ]; then

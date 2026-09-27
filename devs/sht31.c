@@ -45,8 +45,6 @@
 
 */
 
-#include <util/delay.h>
-
 #include "sht31.h"
 
 #include "crc8.h"
@@ -54,89 +52,47 @@
 
 
 /*
- * read sensor measurements
+ * trigger single shot measurement
  */
-int32_t sht31ReadValue(uint8_t TYPE)
+uint8_t sht31_start( void )
 {
-    uint8_t buffer[6];
-    uint32_t V;
-
-    i2c_init();
-
-    i2c_start(SHT31_ADDR<<1);
-    //send command
-    i2c_write(SHT31_MEAS_HIGHREP >> 8);
-    i2c_write(SHT31_MEAS_HIGHREP & 0xFF);
-    //i2c_write(SHT31_MEAS_HIGHREP);
-    //wait for measurements to complete
-    _delay_ms(20);
-    //read buffers
-    i2c_rep_start((SHT31_ADDR<<1)|0x1);
-
-    int8_t idx = 0;
-    for(idx = 0; idx<5; idx++) {
-        buffer[idx] = i2c_read(0);
-    }
-    buffer[++idx] = i2c_read(1);
-
+    uint8_t ok = i2c_start( SHT31_ADDR << 1 ) &&
+                 i2c_write( SHT31_MEAS_HIGHREP >> 8 ) &&
+                 i2c_write( SHT31_MEAS_HIGHREP & 0xFF );
     i2c_stop();
-    uint16_t rawTemperature = 0;
-    uint16_t rawHumidity = 0;
 
-    switch ( TYPE )
-    {
-      case SHT31_TEMP:
-        {
-          rawTemperature = ((uint16_t) buffer[0] << 8) + buffer[1];
-          V = (175 * (rawTemperature / 65535.0) - 45) * 100;
-          //V = rawTemperature;
-        }
-        break;
-      case SHT31_HUMI:
-        {
-          rawHumidity = ((uint16_t) buffer[3] << 8) + buffer[4];
-          V = (100 * (rawHumidity / 65535.0)) * 100;
-          //V = rawHumidity;
-        }
-        break;
-    } // end switch
-
-  return V;
+    return ok;
 }
 
-
 /*
- * read sensor serial number
+ * read sensor measurements
  */
-void sht31ReadSerial( uint8_t *sn )
+uint8_t sht31_read( int16_t *temp, int16_t *humi )
 {
-    i2c_init();
+    uint8_t buffer[6];
 
-    // low
-    i2c_start(0x80);
+    // NACK while measurement is still running
+    if ( ! i2c_start( (SHT31_ADDR << 1) | 0x1 ) )
+    {
+        i2c_stop();
+        return 0;
+    }
 
-    i2c_write(0xFA);
-    i2c_write(0x0F);
-
-    i2c_rep_start(0x81);
-
-    sn[5] = i2c_read(0); i2c_read(0);
-    sn[4] = i2c_read(0); i2c_read(0);
-    sn[3] = i2c_read(0); i2c_read(0);
-    sn[2] = i2c_read(0); i2c_read(1);
+    for ( uint8_t idx = 0; idx < 6; idx++ )
+        buffer[idx] = i2c_read( idx == 5 );
 
     i2c_stop();
 
-    // high
-    i2c_start(0x80);
+    if ( ( crc8_sensirion( &buffer[0], 2 ) != buffer[2] ) ||
+         ( crc8_sensirion( &buffer[3], 2 ) != buffer[5] ) )
+        return 0;
 
-    i2c_write(0xFC);
-    i2c_write(0xC9);
+    uint16_t rawTemperature = ((uint16_t) buffer[0] << 8) | buffer[1];
+    uint16_t rawHumidity    = ((uint16_t) buffer[3] << 8) | buffer[4];
 
-    i2c_rep_start(0x81);
+    // T = -45 + 175 * raw / 2^16, RH = 100 * raw / 2^16 (x100)
+    *temp = (int16_t)( ( 17500UL * rawTemperature ) >> 16 ) - 4500;
+    *humi = (int16_t)( ( 10000UL * rawHumidity ) >> 16 );
 
-    sn[1] = i2c_read(0); sn[0] = i2c_read(0); i2c_read(0);
-    sn[7] = i2c_read(0); sn[6] = i2c_read(0); i2c_read(1);
-
-    i2c_stop();
+    return 1;
 }

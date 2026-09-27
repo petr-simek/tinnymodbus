@@ -54,6 +54,7 @@
 #include <avr/eeprom.h>
 #include <avr/pgmspace.h>
 #include <avr/interrupt.h>
+#include <util/delay.h>
 
 
 #include "crc16.h"
@@ -153,6 +154,18 @@ int main( void )
         [ADDRPINB] "I" (_SFR_IO_ADDR(PINB)),
         [PINPB5]   "I" (PB5)
     );
+
+    // calibrated RC oscillator (stored by the main app, 0xFF = factory value),
+    // the software UART timing depends on it
+    uint8_t cal = eeprom_read_byte(&EEData[5]);
+    if ( cal != 0xFF )
+    {
+        while ( OSCCAL != cal )
+        {
+            OSCCAL += ( cal > OSCCAL ) ? 1 : -1;
+            _delay_us( 50 );
+        }
+    }
 
     // fetch own slave address from EEPROM
     uint8_t IdSv = eeprom_read_byte(&EEData[0]);

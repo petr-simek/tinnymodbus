@@ -41,7 +41,7 @@
 
 /*
 
-  ds18b20.c (Dallas Semi DS18B20 temperature sensor)
+  ds18b20.c (DS18B20 temperature sensor)
 
 */
 
@@ -51,67 +51,48 @@
 
 
 /*
- * read sensor mesurement
+ * start conversion on all devices
  */
-int16_t ds18b20ReadTemperature(uint8_t bus, uint8_t * id)
+uint8_t ds18b20StartConversion(uint8_t bus)
 {
-    int16_t temperature = 0xfffe;
-
-    // Reset, see if anyone present.
     if ( ! oneWireDetectPresence(bus) )
-      return 0xfffd;
+      return 0;
 
-    // Match the id found earlier.
-    oneWireMatchRom(id, bus);
-
-    // Send start conversion command.
+    oneWireSkipRom(bus);
     oneWireSendByte(DS18B20_START_CONVERSION, bus);
 
-    // Wait until conversion is finished.
-    // Bus line is held low until conversion is finished.
-
-// parasitic mode is very expensive
 #ifdef ONEWIRE_USE_PARASITIC_POWER
     ONEWIRE_RELEASE_BUS(bus);
-    _delay_ms(850);
-#else
-    while ( ! oneWireReadBit(bus) );
 #endif
 
-    // Reset, presence.
-    if( ! oneWireDetectPresence(bus) )
-      return 0xfffd;
+    return 1;
+}
 
-    // Match id again.
+/*
+ * read sensor mesurement
+ */
+uint8_t ds18b20ReadScratchpad(uint8_t bus, uint8_t * id, int16_t * temp)
+{
+    if ( ! oneWireDetectPresence(bus) )
+      return 0;
+
     oneWireMatchRom(id, bus);
-
-    // Send READ SCRATCHPAD command.
     oneWireSendByte(DS18B20_READ_SCRATCHPAD, bus);
 
     uint8_t pad[9];
-    // fetch out scratchpad
-    pad[0] = oneWireReceiveByte(bus); // tlsb
-    pad[1] = oneWireReceiveByte(bus); // tmsb
-    pad[2] = oneWireReceiveByte(bus); // t__h
-    pad[3] = oneWireReceiveByte(bus); // t__l
-    pad[4] = oneWireReceiveByte(bus); // conf
-    pad[5] = oneWireReceiveByte(bus); // res1
-    pad[6] = oneWireReceiveByte(bus); // res2
-    pad[7] = oneWireReceiveByte(bus); // res3
-    pad[8] = oneWireReceiveByte(bus); // crc8
-
-    // calc crc
     uint8_t crc = 0x00;
-    for( uint8_t k = 0; k < 8; k++ )
-      crc = oneWireCrc8(pad[k], crc);
-
-    // temp is valid
-    if (crc == pad[8])
+    for( uint8_t k = 0; k < 9; k++ )
     {
-      temperature  = pad[0];
-      temperature |= (pad[1] << 8);
+      pad[k] = oneWireReceiveByte(bus);
+      if ( k < 8 )
+        crc = oneWireCrc8(pad[k], crc);
     }
 
-    return temperature;
-}
+    // missing device reads all ones and passes the CRC check
+    if ( ( crc != pad[8] ) || ( pad[4] == 0xFF ) )
+      return 0;
 
+    *temp = (int16_t)( ((uint16_t)pad[1] << 8) | pad[0] );
+
+    return 1;
+}

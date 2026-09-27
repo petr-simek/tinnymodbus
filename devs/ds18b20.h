@@ -41,7 +41,7 @@
 
 /*
 
-  ds18b20.h (Dallas Semi DS18B20 temperature sensor)
+  ds18b20.h (DS18B20 temperature sensor)
 
 */
 
@@ -53,7 +53,10 @@
 #include <avr/io.h>
 
 
-int16_t ds18b20ReadTemperature(uint8_t bus, uint8_t * id);
+// start conversion on all devices of the bus (result ready after 750 ms)
+uint8_t ds18b20StartConversion(uint8_t bus);
+// read converted temperature (1/16 °C), returns 0 on missing device / CRC error
+uint8_t ds18b20ReadScratchpad(uint8_t bus, uint8_t * id, int16_t * temp);
 
 
 #endif

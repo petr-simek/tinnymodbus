@@ -1,4 +1,4 @@
-#!/usr/bin/python
+#!/usr/bin/env python3
 
 """
 /*********************************************************************
@@ -44,57 +44,26 @@
 """
 
 """
-
   mainmode-chgaddr.py (Change modbus slave address)
-
 """
 
-import sys
-import logging
+import tinny
 
-from pymodbus.client.mixin import ModbusClientMixin
-from pymodbus.client import ModbusSerialClient as ModbusClient
+p = tinny.parser('Change modbus slave address (stored in EEPROM).', idslave=False)
+p.add_argument('slvaddr', type=lambda s: int(s, 0), help='current address')
+p.add_argument('newaddr', type=lambda s: int(s, 0), help='new address (1-254)')
+args = tinny.finish(tinny.add_port(p).parse_args())
 
+if not 1 <= args.newaddr <= 254:
+    p.error('newaddr must be 1-254')
 
-
-logging.basicConfig()
-log = logging.getLogger()
-log.setLevel(logging.INFO)
-modbus_port = '/dev/ttyUSB0'
-# create connection (main mode is 38400)
-
+client = tinny.connect(args.port)
 try:
-  slvaddr = int(sys.argv[1])
-  newaddr = int(sys.argv[2])
-except:
-  print ("usage: %s [slvaddr] [newaddr]" % sys.argv[0])
-  sys.exit(-1)
-
-if len(sys.argv) >= 4:
-  modbus_port = sys.argv[3]
-
-client = ModbusClient(port=modbus_port, baudrate=38400, timeout=1.5)
-client.connect()
-print ("modbus cmd: 0x06 addr: 0x0001 value: 0x%04x length: 0x01\n" % newaddr)
-result  = client.write_register(address=0x0001, value=newaddr, slave=slvaddr)
-print (result)
-
-print ("")
-
-print ("0x03 0x0000\n")
-result  = client.read_holding_registers(address=0x0000, count=0x01, slave=newaddr)
-decoder = client.convert_from_registers(data_type=ModbusClientMixin.DATATYPE.INT16, registers=result.registers)
-print (decoder, " running mode\n")
-print ("")
-
-print ("0x03 0x0001\n")
-result  = client.read_holding_registers(address=0x0002, count=0x01, slave=newaddr)
-decoder = client.convert_from_registers(data_type=ModbusClientMixin.DATATYPE.INT16, registers=result.registers)
-print (decoder, " address\n")
-
-print ("0x03 0x0001\n")
-result  = client.read_holding_registers(address=0x0001, count=0x02, slave=newaddr)
-decoder = client.convert_from_registers(data_type=ModbusClientMixin.DATATYPE.INT32, registers=result.registers)
-print (''.join(chr((decoder>>8*(4-byte-1))&0xFF) for byte in range(4)) , " software version \n")
-
-client.close()
+    tinny.write(client, args.slvaddr, 0x0001, args.newaddr)
+    addr = tinny.read_holding(client, args.newaddr, 0x0002)[0]
+    print('address          : %d -> %d' % (args.slvaddr, addr))
+    print('software version : %s' % tinny.version(client, args.newaddr))
+except tinny.TinnyError as e:
+    print('error:', e)
+finally:
+    client.close()

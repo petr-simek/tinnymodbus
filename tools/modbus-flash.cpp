@@ -179,12 +179,12 @@ int main( int argc, char**argv )
 
     if (argc < 3 || argc > 4)
     {
-      printf( "Usage: modbus-flash [--debug] <slave-addr> <intel-hexfile.hex> [serial-port]\n" );
+      printf( "Usage: modbus-flash [--debug] <slave-addr (decimal or 0x..)> <intel-hexfile.hex> [serial-port]\n" );
       exit( 1 );
     }
 
-    if ( (  (int)strtol(argv[1], NULL, 16) < 1 )
-        || ((int)strtol(argv[1], NULL, 16) > 255)
+    if ( (  (int)strtol(argv[1], NULL, 0) < 1 )
+        || ((int)strtol(argv[1], NULL, 0) > 255)
        )
     {
       printf("Slave address is is invalid.\n");
@@ -312,7 +312,7 @@ int main( int argc, char**argv )
     };
 
     // slv address
-    msg[0] = (int)strtol(argv[1], NULL, 16);
+    msg[0] = (int)strtol(argv[1], NULL, 0);
 
     int offset = 0;
     // burn data in 32 octet batches

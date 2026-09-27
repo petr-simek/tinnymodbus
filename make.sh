@@ -3,7 +3,7 @@
 # clean
 rm -rf build/*
 mkdir -p build
-rm -rf *.hex
+rm -f main.hex boot.hex  # keep main_<variant>.hex of other variants
 rm -rf *.eep
 
 ##
@@ -19,12 +19,31 @@ rm -rf *.eep
 ##   CALIBRATION (software logic | enable support for temperature and humdidity calibration +/- 12,7 °C / %RH)
 ##   
 
-DEVS_ENABLE="-DBH1750 -DSHT31 -DSCD41 -DDS18B20"
-#DEVS_ENABLE="-DDS18B20 -DBME280 -DBH1750 -DBMP280"
-#DEVS_ENABLE="-DDS18B20 -DSHT21 -DSI1145 -DBH1750 -DBMP280"
-#DEVS_ENABLE="-DSHT31 -DBH1750 -DCALIBRATION"
+##
+## Firmware variant: ./make.sh [sht|ds|co2|all]
+##   sht  SHT31 + BH1750 (BH1750 optional, detected at runtime) - strop / tlacitko SHT
+##   ds   DS18B20 (1wire shares PB4 with I2C SDA)                - tlacitko Dallas
+##   co2  SCD41                                                  - tlacitko CO2
+##   shtds SHT31 + BH1750 + DS18B20 (1wire shares PB4 with SDA)   - tlacitko SHT + Dallas
+##   co2ds SCD41 + DS18B20 (1wire shares PB4 with SDA)            - tlacitko CO2 + Dallas
+##   all  all variants with the same version (main_<variant>.hex, for the ESPHome flasher)
+##
+VARIANT="${1:-sht}"
+case "$VARIANT" in
+    sht) DEVS_ENABLE="-DSHT31 -DBH1750" ;;
+    ds)  DEVS_ENABLE="-DDS18B20" ;;
+    co2) DEVS_ENABLE="-DSCD41" ;;
+    # I2C at ~90 kHz: slow I2C holds SDA low long enough for the DS18B20 to see a reset
+    shtds) DEVS_ENABLE="-DSHT31 -DBH1750 -DDS18B20 -DI2C_SLOWMODE=0" ;;
+    co2ds) DEVS_ENABLE="-DSCD41 -DDS18B20 -DI2C_SLOWMODE=0" ;;
+    all) "$0" sht && for v in ds co2 shtds co2ds; do SKIP_VERSION_BUMP=1 "$0" $v || exit 1; done
+         exit 0 ;;
+    *)   echo "Usage: $0 [sht|ds|co2|shtds|co2ds|all]"; exit 1 ;;
+esac
+echo "Variant: $VARIANT ($DEVS_ENABLE)"
 
 # ---------- AUTO-INCREMENT SOFTWARE VERSION ----------
+if [ -z "$SKIP_VERSION_BUMP" ]; then
 VERSION_FILE="main.c"   # nebo main.c – tam kde máš SWVers
 VERSION_TAG='SWVers'
 
@@ -53,6 +72,7 @@ echo "New version: $NEW"
 
 # přepiš v souboru
 sed -i "s/\"$CURRENT\"/\"$NEW\"/" "$VERSION_FILE"
+fi
 # ------------------------------------------------------
 
 # 1280 byte
@@ -97,6 +117,7 @@ avr-size --format=avr --mcu=attiny85 build/main.elf
 
 
 avr-objcopy -j .text -j .data -O ihex build/main.elf main.hex
+cp main.hex main_$VARIANT.hex
 avr-objcopy -j .eeprom --no-change-warnings --change-section-lma .eeprom=0x0000 -O ihex build/main.elf boot.eep
 
 MAINSIZE=$(avr-size --format=avr --mcu=attiny85 build/main.elf | grep Program | awk '{print $2}')
@@ -134,4 +155,5 @@ then
   rm -rf build/*
   rm -rf *.hex
   rm -rf *.eep
+  exit 1
 fi

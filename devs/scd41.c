@@ -52,176 +52,127 @@
 #include "crc8.h"
 #include "softi2c.h"
 
-static uint16_t cached_co2 = 0;
-static uint16_t cached_temp = 0;
-static uint16_t cached_humi = 0;
-static uint8_t cache_valid = 0;
-static uint8_t cache_read_mask = 0;
 
-
-void scd41StartMeasurement(void)
+/*
+ * send command with optional argument word
+ */
+static uint8_t scd41_cmd( uint16_t cmd, const uint16_t *arg )
 {
-    i2c_init();
-    i2c_start(SCD41_ADDR<<1);
-    i2c_write(SCD41_START_LOW_POWER_PERIODIC_MEASUREMENT >> 8);
-    i2c_write(SCD41_START_LOW_POWER_PERIODIC_MEASUREMENT & 0xFF);
-    i2c_stop();
-}
+    uint8_t ok = i2c_start( SCD41_ADDR << 1 ) &&
+                 i2c_write( cmd >> 8 ) &&
+                 i2c_write( cmd & 0xFF );
 
-
-void scd41StopMeasurement(void)
-{
-    i2c_init();
-    i2c_start(SCD41_ADDR<<1);
-    i2c_write(SCD41_STOP_PERIODIC_MEASUREMENT >> 8);
-    i2c_write(SCD41_STOP_PERIODIC_MEASUREMENT & 0xFF);
-    i2c_stop();
-    _delay_ms(500);
-}
-
-
-int32_t scd41ReadValue(uint8_t TYPE)
-{
-    uint8_t buffer[9];
-    uint32_t V;
-
-    if ( cache_valid == 0 )
+    if ( ok && arg )
     {
-        i2c_init();
+        uint8_t buf[2] = { *arg >> 8, *arg & 0xFF };
+        ok = i2c_write( buf[0] ) &&
+             i2c_write( buf[1] ) &&
+             i2c_write( crc8_sensirion( buf, 2 ) );
+    }
 
-        i2c_start(SCD41_ADDR<<1);
-        i2c_write(SCD41_READ_MEASUREMENT >> 8);
-        i2c_write(SCD41_READ_MEASUREMENT & 0xFF);
-        
-        _delay_ms(1);
-        
-        i2c_rep_start((SCD41_ADDR<<1)|0x1);
+    i2c_stop();
 
-        uint8_t idx;
-        for(idx = 0; idx < 8; idx++) {
-            buffer[idx] = i2c_read(0);
-        }
-        buffer[idx] = i2c_read(1);
+    return ok;
+}
 
+/*
+ * read words (each followed by CRC) of the last command
+ */
+static uint8_t scd41_read_words( uint16_t *words, uint8_t n )
+{
+    uint8_t buf[3];
+
+    if ( ! i2c_start( (SCD41_ADDR << 1) | 0x1 ) )
+    {
         i2c_stop();
-
-        cached_co2 = ((uint16_t) buffer[0] << 8) + buffer[1];
-        cached_temp = ((uint16_t) buffer[3] << 8) + buffer[4];
-        cached_humi = ((uint16_t) buffer[6] << 8) + buffer[7];
-        
-        cache_valid = 1;
-        cache_read_mask = 0;
+        return 0;
     }
 
-    switch ( TYPE )
+    uint8_t ok = 1;
+    for ( uint8_t w = 0; w < n; w++ )
     {
-      case SCD41_CO2:
-        {
-          V = cached_co2;
-          cache_read_mask |= 0x01;
-        }
-        break;
-      case SCD41_TEMP:
-        {
-          V = (-45 + 175 * (cached_temp / 65536.0)) * 100;
-          cache_read_mask |= 0x02;
-        }
-        break;
-      case SCD41_HUMI:
-        {
-          V = (100 * (cached_humi / 65536.0)) * 100;
-          cache_read_mask |= 0x04;
-        }
-        break;
-    }
-    
-    if ( cache_read_mask == 0x07 )
-    {
-        cache_valid = 0;
+        for ( uint8_t k = 0; k < 3; k++ )
+            buf[k] = i2c_read( ( w == n - 1 ) && ( k == 2 ) );
+
+        if ( crc8_sensirion( buf, 2 ) != buf[2] )
+            ok = 0;
+
+        words[w] = ((uint16_t) buf[0] << 8) | buf[1];
     }
 
-  return V;
+    i2c_stop();
+
+    return ok;
+}
+
+/*
+ * send command, wait execution time, read response words
+ */
+static uint8_t scd41_query( uint16_t cmd, uint16_t *words, uint8_t n )
+{
+    if ( ! scd41_cmd( cmd, 0 ) )
+        return 0;
+
+    _delay_ms( 1 );
+
+    return scd41_read_words( words, n );
 }
 
 
-void scd41ReadSerial( uint8_t *sn )
+uint8_t scd41_start( void )
 {
-    i2c_init();
-
-    i2c_start(SCD41_ADDR<<1);
-
-    i2c_write(SCD41_GET_SERIAL_NUMBER >> 8);
-    i2c_write(SCD41_GET_SERIAL_NUMBER & 0xFF);
-
-    _delay_ms(1);
-
-    i2c_rep_start((SCD41_ADDR<<1)|0x1);
-
-    sn[0] = i2c_read(0); 
-    sn[1] = i2c_read(0); 
-    i2c_read(0);
-    sn[2] = i2c_read(0); 
-    sn[3] = i2c_read(0); 
-    i2c_read(0);
-    sn[4] = i2c_read(0); 
-    sn[5] = i2c_read(0); 
-    i2c_read(1);
-
-    i2c_stop();
+    return scd41_cmd( SCD41_START_LOW_POWER_PERIODIC_MEASUREMENT, 0 );
 }
 
 
-void scd41SetAmbientPressure( uint16_t pressure )
+uint8_t scd41_data_ready( void )
 {
-    uint8_t crc;
-    
-    i2c_init();
-    
-    i2c_start(SCD41_ADDR<<1);
-    
-    i2c_write(SCD41_SET_AMBIENT_PRESSURE >> 8);
-    i2c_write(SCD41_SET_AMBIENT_PRESSURE & 0xFF);
-    
-    i2c_write(pressure >> 8);
-    i2c_write(pressure & 0xFF);
-    
-    crc = clcCRC8((uint8_t*)&pressure, 2);
-    i2c_write(crc);
-    
-    i2c_stop();
+    uint16_t status;
+
+    if ( ! scd41_query( SCD41_GET_DATA_READY_STATUS, &status, 1 ) )
+        return 0;
+
+    return ( status & 0x07FF ) != 0;
 }
 
 
-uint16_t scd41PerformForcedCalibration( uint16_t co2_reference )
+uint8_t scd41_read( uint16_t *co2, int16_t *temp, int16_t *humi )
 {
-    uint8_t buffer[3];
-    uint8_t crc;
-    uint16_t correction;
-    
-    i2c_init();
-    
-    i2c_start(SCD41_ADDR<<1);
-    
-    i2c_write(SCD41_PERFORM_FORCED_RECALIBRATION >> 8);
-    i2c_write(SCD41_PERFORM_FORCED_RECALIBRATION & 0xFF);
-    
-    i2c_write(co2_reference >> 8);
-    i2c_write(co2_reference & 0xFF);
-    
-    crc = clcCRC8((uint8_t*)&co2_reference, 2);
-    i2c_write(crc);
-    
-    _delay_ms(400);
-    
-    i2c_rep_start((SCD41_ADDR<<1)|0x1);
-    
-    buffer[0] = i2c_read(0);
-    buffer[1] = i2c_read(0);
-    buffer[2] = i2c_read(1);
-    
-    i2c_stop();
-    
-    correction = ((uint16_t) buffer[0] << 8) + buffer[1];
-    
-    return correction;
+    uint16_t w[3];
+
+    if ( ! scd41_query( SCD41_READ_MEASUREMENT, w, 3 ) )
+        return 0;
+
+    *co2  = w[0];
+    *temp = (int16_t)( ( 17500UL * w[1] ) >> 16 ) - 4500;
+    *humi = (int16_t)( ( 10000UL * w[2] ) >> 16 );
+
+    return 1;
+}
+
+
+uint8_t scd41_set_pressure( uint16_t pressure )
+{
+    return scd41_cmd( SCD41_SET_AMBIENT_PRESSURE, &pressure );
+}
+
+
+uint8_t scd41_frc( uint16_t co2_ref, int16_t *correction )
+{
+    uint16_t w = 0xFFFF;
+    uint8_t ok;
+
+    // FRC is only accepted in idle mode
+    scd41_cmd( SCD41_STOP_PERIODIC_MEASUREMENT, 0 );
+    _delay_ms( 500 );
+
+    ok = scd41_cmd( SCD41_PERFORM_FORCED_RECALIBRATION, &co2_ref );
+    _delay_ms( 400 );
+    ok = ok && scd41_read_words( &w, 1 ) && ( w != 0xFFFF );
+
+    scd41_start();
+
+    *correction = (int16_t)( w - 0x8000 );
+
+    return ok;
 }

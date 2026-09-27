@@ -1,4 +1,4 @@
-#!/usr/bin/python
+#!/usr/bin/env python3
 
 """
 /*********************************************************************
@@ -45,41 +45,34 @@
 """
 
 """
-
-  mainmode-set-Temp-offset.py (calibrate Temperature Value)
-
+  mainmode-set-temp-offset.py (calibrate Temperature Value)
 """
 
-import sys
-import logging
+import tinny
 
-from pymodbus.constants import Endian
-from pymodbus.payload import BinaryPayloadDecoder
-from pymodbus.payload import BinaryPayloadBuilder
-from pymodbus.client import ModbusSerialClient as ModbusClient
+p = tinny.parser('Read or set temperature calibration offset (stored in EEPROM).')
+p.add_argument('offset', nargs='?',
+               help='new offset in °C, -12.8 .. 12.7 (omit to only read it)')
+args = tinny.add_port(p).parse_args()
 
+# '[idslave] [port]' without offset: the port lands in offset
+if args.offset is not None:
+    try:
+        args.offset = float(args.offset)
+    except ValueError:
+        if args.port:
+            p.error('invalid offset %r' % args.offset)
+        args.port, args.offset = args.offset, None
+args = tinny.finish(args)
 
-
-logging.basicConfig()
-log = logging.getLogger()
-log.setLevel(logging.INFO)
-
-# create connection (main mode is 38400)
-client = ModbusClient(method='rtu', port='/dev/ttyACM0', baudrate=38400, timeout=1.5)
-client.connect()
-
+client = tinny.connect(args.port)
 try:
-  slvaddr = int(sys.argv[1])
-  offset = int(sys.argv[2])
-except:
-  print ("usage: %s [slvaddr] [temp offset]" % sys.argv[0])
-  print ("[temp offset] : 0 to 127 represents 0.0 to +12.7 °C and 255 to 128: -0.1 to -12.8 °C offset (8 bit signed int)")
-  sys.exit(-1)
-
-print ("modbus cmd: 0x06 addr: 0x0011 value: 0x%04x length: 0x01\n" % offset)
-result  = client.write_register(address=0x0011, value=offset, count=0x01, slave=slvaddr)
-print (result)
-
-print ("")
-
-client.close()
+    if args.offset is not None:
+        tinny.write(client, args.idslave, 0x0011, tinny.offset_to_reg(args.offset))
+    raw = tinny.s16(tinny.read_holding(client, args.idslave, 0x0011)[0])
+    print('temperature offset : %+.1f °C' % (raw / 10))
+    print('(applied to the next measurement, 0x1000 block and legacy registers)')
+except tinny.TinnyError as e:
+    print('error:', e)
+finally:
+    client.close()

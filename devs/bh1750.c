@@ -41,58 +41,50 @@
 
 /*
 
-  bh1750.c (BH1750 visible light sensor)
+  bh1750.c (BH1750 light sensor)
 
 */
 
-#include <util/delay.h>
-
 #include "bh1750.h"
 
-#include "crc8.h"
 #include "softi2c.h"
 
 
+static uint8_t bh1750_cmd( uint8_t cmd )
+{
+    uint8_t ok = i2c_start( BH1750_I2CADDR << 1 ) &&
+                 i2c_write( cmd );
+    i2c_stop();
+
+    return ok;
+}
 
 /*
- * init sensor
+ * init sensor (first value is ready after ~180 ms)
  */
-void bh1750_init(void)
+uint8_t bh1750_init( void )
 {
-    cli();
-    i2c_start( BH1750_I2CADDR << 1 );
-    i2c_write( CONTINUOUS_HIGH_RES_MODE );
-    i2c_stop();
-    sei();
-
-    _delay_ms(210);
-
+    return bh1750_cmd( BH1750_POWER_ON ) &&
+           bh1750_cmd( CONTINUOUS_HIGH_RES_MODE );
 }
 
 /*
  * read sensor measurment
  */
-float bh1750_read_value(void)
+uint8_t bh1750_read( uint16_t *raw )
 {
-    cli();
-
-    if (!i2c_init()) {
-        sei();
-        return -1.0;
-    }
-    if (!i2c_start( (BH1750_I2CADDR<<1) | 0x1 )) {
+    if ( ! i2c_start( (BH1750_I2CADDR << 1) | 0x1 ) )
+    {
         i2c_stop();
-        sei();
-        return -2.0;
+        return 0;
     }
 
-    uint8_t msb = i2c_read(0);
-    uint8_t lsb = i2c_read(1);
+    uint8_t msb = i2c_read( 0 );
+    uint8_t lsb = i2c_read( 1 );
 
     i2c_stop();
-    sei();
 
-    uint16_t raw = ((uint16_t)msb << 8) | lsb;  // klasické složení 16bit
-    float lux = raw / 1.2f;
-    return lux + 0.1;
+    *raw = ((uint16_t)msb << 8) | lsb;
+
+    return 1;
 }

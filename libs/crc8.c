@@ -50,11 +50,11 @@
 #include "crc8.h"
 
 /*
- *  CRC8 full
+ *  CRC8 Sensirion (poly 0x31, init 0xFF, data MSB first)
  */
-uint8_t clcCRC8(uint8_t *data, uint8_t bufsize)
+uint8_t crc8_sensirion(const uint8_t *data, uint8_t bufsize)
 {
-  uint8_t crc = 0;
+  uint8_t crc = 0xFF;
 
   for (uint8_t b = 0; b < bufsize; b++)
   {

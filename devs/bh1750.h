@@ -41,7 +41,7 @@
 
 /*
 
-  bh1750.h (BH1750 visible light sensor)
+  bh1750.h (BH1750 light sensor)
 
 */
 
@@ -50,42 +50,21 @@
 
 
 #include <avr/io.h>
-#include <avr/interrupt.h>
 
 
-// No active state
-#define BH1750_POWER_DOWN 0x00
 // Wating for measurement cmd
 #define BH1750_POWER_ON   0x01
-// Reset data register value
-#define BH1750_RESET      0x07
-
 
 // Measurement at 1lx resolution.
 // Measurement time is approx 120ms.
 #define CONTINUOUS_HIGH_RES_MODE    0x10
-// Measurement at 0.5lx resolution.
-// Measurement time is approx 180ms.
-#define CONTINUOUS_HIGH_RES_MODE_2  0x11
-// Measurement at 4lx resolution.
-// Measurement time is approx 16ms.
-#define CONTINUOUS_LOW_RES_MODE     0x13
-// Measurement at 1lx resolution.
-// Measurement time is approx 120ms.
-#define ONE_TIME_HIGH_RES_MODE      0x20
-// Measurement at 0.5lx resolution.
-// Measurement time is approx 120ms.
-#define ONE_TIME_HIGH_RES_MODE_2    0x21
-// Measurement at 1lx resolution.
-// Measurement time is approx 120ms.
-#define CONE_TIME_LOW_RES_MODE      0x23
-
 
 #define BH1750_I2CADDR 0x23
 
 
-
-void bh1750_init(void);
-float bh1750_read_value(void);
+// power on + start continuous measurement, returns 0 if sensor did not ACK
+uint8_t bh1750_init( void );
+// read last measurement (lux = raw / 1.2), returns 0 on NACK
+uint8_t bh1750_read( uint16_t *raw );
 
 #endif

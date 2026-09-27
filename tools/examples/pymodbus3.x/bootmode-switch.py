@@ -1,4 +1,4 @@
-#!/usr/bin/python
+#!/usr/bin/env python3
 
 """
 /*********************************************************************
@@ -44,42 +44,24 @@
 """
 
 """
-
   bootmode-switch.py (Switch from BOOT mode to MAIN mode)
-
 """
 
 import sys
-import logging
 
-from pymodbus.client import ModbusSerialClient as ModbusClient
+import tinny
 
+p = tinny.add_port(tinny.parser('Leave the bootloader and start the main application.'))
+args = tinny.finish(p.parse_args())
 
-
-logging.basicConfig()
-log = logging.getLogger()
-log.setLevel(logging.INFO)
-
-idslave = 1
-modbus_port = '/dev/ttyUSB0'
-
-if len(sys.argv) >= 2:
-  try:
-    idslave = int(sys.argv[1])
-  except:
-    print ("usage: %s [idslave] [port]" % sys.argv[0])
-    sys.exit(-1)
-if len(sys.argv) >= 3:
-  modbus_port = sys.argv[2]
-
-# create connection (boot mode is 9600)
-client = ModbusClient(port=modbus_port, baudrate=9600, timeout=1.5)
-client.connect()
-
-print ("modbus cmd: 0x01 value: 0x0000 length: 0x01\n")
-result  = client.write_register(address=0x0000, value=0x0000, slave=idslave)
-print (result)
-
-print ("")
-
-client.close()
+baud = tinny.find_boot_baud(args.port, args.idslave)
+if baud is None:
+    sys.exit('bootloader of slave %d does not answer (%s)' % (args.idslave, args.port))
+client = tinny.connect(args.port, baud)
+try:
+    tinny.write(client, args.idslave, 0x0000, 0x0000)
+    print('slave %d switched to MAIN mode (%d baud)' % (args.idslave, tinny.MAIN_BAUD))
+except tinny.TinnyError as e:
+    print('error:', e)
+finally:
+    client.close()

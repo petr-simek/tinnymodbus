@@ -1,4 +1,4 @@
-#!/usr/bin/python
+#!/usr/bin/env python3
 
 """
 /*********************************************************************
@@ -44,52 +44,25 @@
 """
 
 """
-
   bootmode-info.py (Query info in BOOT mode)
-
 """
 
 import sys
-import logging
 
-from pymodbus.client.mixin import ModbusClientMixin
-from pymodbus.client import ModbusSerialClient as ModbusClient
+import tinny
 
+p = tinny.add_port(tinny.parser('Query running mode and loader version in BOOT mode (9600 baud).'))
+args = tinny.finish(p.parse_args())
 
-
-logging.basicConfig()
-log = logging.getLogger()
-log.setLevel(logging.INFO)
-
-idslave = 0x01
-modbus_port = '/dev/ttyACM0'
-
-if len(sys.argv) >= 2:
-  try:
-    idslave = int(sys.argv[1])
-  except:
-    print ("usage: %s [idslave] [port]" % sys.argv[0])
-    sys.exit(-1)
-if len(sys.argv) >= 3:
-  modbus_port = sys.argv[2]
-
-# create connection (boot mode is 9600)
-client = ModbusClient(port=modbus_port, baudrate=9600, timeout=1.5)
-client.connect()
-# get running mode
-print ("modbus cmd: 0x03 value: 0x0000 length: 0x01\n")
-result  = client.read_holding_registers(address=0x0000, count=0x01, slave=idslave)
-decoder = client.convert_from_registers(data_type=ModbusClientMixin.DATATYPE.INT16, registers=result.registers)
-print (decoder, " (running mode)\n")
-
-print ("")
-
-# get loader version
-print ("modbus cmd: 0x03 value: 0x0001 length: 0x02\n")
-result  = client.read_holding_registers(address=0x0001, count=0x02, slave=idslave)
-decoder = client.convert_from_registers(data_type=ModbusClientMixin.DATATYPE.INT32, registers=result.registers)
-print (''.join(chr((decoder>>8*(4-byte-1))&0xFF) for byte in range(4)) , " (software version)\n")
-
-print ("")
-
-client.close()
+baud = tinny.find_boot_baud(args.port, args.idslave)
+if baud is None:
+    sys.exit('bootloader of slave %d does not answer (%s)' % (args.idslave, args.port))
+client = tinny.connect(args.port, baud)
+try:
+    mode = tinny.read_holding(client, args.idslave, 0x0000)[0]
+    print('running mode     : %d (%s)' % (mode, 'bootload' if mode else 'mainapp'))
+    print('software version : %s' % tinny.version(client, args.idslave))
+except tinny.TinnyError as e:
+    print('error:', e)
+finally:
+    client.close()

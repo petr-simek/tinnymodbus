@@ -143,7 +143,7 @@ uint8_t oneWireReceiveByte(uint8_t pin)
 /*** Sends the SKIP ROM command to the 1-Wire bus(es).
  *
  */
-void OWI_SkipRom(uint8_t pins)
+void oneWireSkipRom(uint8_t pins)
 {
     // Send the SKIP ROM command on the bus.
     oneWireSendByte(ONEWIRE_SKIP, pins);
@@ -288,7 +288,7 @@ void oneWireInit(uint8_t pins)
  */
 void oneWireWriteBit1(uint8_t pins)
 {
-    // Disable interrupts.
+    // Disable interrupts: the low pulse must end within 15 us.
     uint8_t sreg = SREG;
     cli();
 
@@ -296,12 +296,12 @@ void oneWireWriteBit1(uint8_t pins)
     ONEWIRE_PULL_BUS_LOW(pins);
     _delay_us(ONEWIRE_DELAY_6);
 
-    // Release bus and delay.
+    // Release bus.
     ONEWIRE_RELEASE_BUS(pins);
-    _delay_us(ONEWIRE_DELAY_64);
 
-    // Restore interrupts.
+    // Restore interrupts (a longer recovery is fine, the UART must not wait).
     SREG=sreg;
+    _delay_us(ONEWIRE_DELAY_64);
 }
 
 /*** Write a '0' bit to the bus(es)
@@ -309,9 +309,8 @@ void oneWireWriteBit1(uint8_t pins)
  */
 void oneWireWriteBit0(uint8_t pins)
 {
-    // Disable interrupts.
-    uint8_t sreg = SREG;
-    cli();
+    // Interrupts stay enabled: a '0' slot may be 60-120 us long, a short
+    // interrupt only stretches it (the UART must not wait 70 us).
 
     // Drive bus low and delay.
     ONEWIRE_PULL_BUS_LOW(pins);
@@ -320,9 +319,6 @@ void oneWireWriteBit0(uint8_t pins)
     // Release bus and delay.
     ONEWIRE_RELEASE_BUS(pins);
     _delay_us(ONEWIRE_DELAY_10);
-
-    // Restore interrupts.
-    SREG=sreg;
 }
 
 
@@ -333,9 +329,8 @@ uint8_t oneWireReadBit(uint8_t pins)
 {
     uint8_t bitsRead;
 
-    // Disable interrupts.
-    uint8_t sreg = SREG;
-    cli();
+    // Interrupts stay enabled: the modbus UART has priority. An interrupt inside
+    // the slot may corrupt the bit, the CRC of the scratchpad / ROM catches it.
 
     // Drive bus low and delay.
     ONEWIRE_PULL_BUS_LOW(pins);
@@ -349,9 +344,6 @@ uint8_t oneWireReadBit(uint8_t pins)
     bitsRead = ONEWIRE_PIN & pins;
     _delay_us(ONEWIRE_DELAY_55);
 
-    // Restore interrupts.
-    SREG=sreg;
-
     return bitsRead;
 }
 
@@ -362,24 +354,18 @@ uint8_t oneWireDetectPresence(uint8_t pins)
 {
     uint8_t presenceDetected;
 
-     // Disable interrupts.
-    uint8_t sreg = SREG;
-    cli();
-
-     // Drive bus low and delay.
+    // Drive bus low and delay (480-960 us, interrupts only stretch it).
     ONEWIRE_PULL_BUS_LOW(pins);
     _delay_us(ONEWIRE_DELAY_480);
 
-    // Release bus and delay.
+    // Release bus and delay (interrupts enabled: a late sample may miss the
+    // presence pulse, the transaction then fails and is repeated).
     ONEWIRE_RELEASE_BUS(pins);
     _delay_us(ONEWIRE_DELAY_70);
 
     // Sample bus to detect presence signal and delay.
     presenceDetected = ((~ONEWIRE_PIN) & pins);
     _delay_us(ONEWIRE_DELAY_410);
-
-    // Restore interrupts.
-    SREG=sreg;
 
     return presenceDetected;
 }
@@ -436,7 +422,7 @@ uint8_t oneWireSearchBuses(oneWireDevice * devices, uint8_t len, uint8_t bus)
             numDevices++;
             newID=devices[numDevices].id;
         }
-        while( lastDeviation != ONEWIRE_SEARCH_COMPLETE );
+        while( ( lastDeviation != ONEWIRE_SEARCH_COMPLETE ) && ( numDevices < len ) );
     }
 
     //

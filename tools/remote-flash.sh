@@ -2,19 +2,8 @@
 
 ADDR=${1:-4}
 PORT=${2:-/dev/ttyUSB0}
+HEX=${3:-../main.hex}
 
-# switch into bootloader
-python ./examples/pymodbus3.x/mainmode-switch.py $ADDR $PORT
-
-sleep .5
-echo "sending"
-# flash over rs485 wires
-./modbus-flash $ADDR ../main.hex $PORT
-
-echo "send"
-
-sleep .5
-
-# switch back to main
-python ./examples/pymodbus3.x/bootmode-switch.py $ADDR $PORT
-
+# main app -> bootloader (its baud rate is searched, the soft UART follows the RC oscillator)
+# -> 32 byte pages -> main app -> verify version and variant
+exec python3 ./examples/pymodbus3.x/modbus-flash.py "$ADDR" "$HEX" "$PORT"

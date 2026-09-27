@@ -49,6 +49,6 @@
 #define _CRC8_H
 
 uint8_t crc8_update(uint8_t crc, const uint8_t data);
-uint8_t clcCRC8(uint8_t *data, uint8_t bufsize);
+uint8_t crc8_sensirion(const uint8_t *data, uint8_t bufsize);
 
 #endif

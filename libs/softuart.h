@@ -41,7 +41,7 @@
 
 /*
 
-  softuart.c (UART software mode implementation)
+  softuart.h (bootloader software UART, 8 MHz, cycle counted)
 
 */
 
@@ -50,23 +50,22 @@
 
 #include <avr/io.h>
 
-#define F_DIV         8   // CLK divisor
 #define UART_TX       PB1 // Use PB1 as TX pin
 #define UART_RX       PB0 // Use PB0 as RX pin
 #define UART_BAUDRATE 9600
 
-#define TXDELAY         (int)(((F_CPU/F_DIV/UART_BAUDRATE)-7 +1.5)/3)
-#define RXDELAY         (int)(((F_CPU/F_DIV/UART_BAUDRATE)-5 +1.5)/3)
-#define RXDELAY2        (int)((RXDELAY*1.5)-2.5)
-#define RXROUNDED       (((F_CPU/F_DIV/UART_BAUDRATE)-5 +2)/3)
+// CPU cycles per bit (833 at 8 MHz / 9600)
+#define SU_BIT_CYCLES   ( (F_CPU + UART_BAUDRATE / 2) / UART_BAUDRATE )
+// bit loops take 4 * n + 9 cycles, the first sample 4 * n + ~6 after the start edge
+#define SU_DBIT         ( ( SU_BIT_CYCLES - 9 + 2 ) / 4 )
+#define SU_D15          ( ( SU_BIT_CYCLES * 3 / 2 - 6 + 2 ) / 4 )
 
-#if RXROUNDED > 127
-# error Low baud rates are not supported - use higher, UART_BAUDRATE
+#if SU_D15 > 65535
+# error Baud rate too low for the 16 bit delay loop
 #endif
 
 uint8_t softuart_rx(void);
 void softuart_tx(uint8_t c);
-void softuart_send(const uint8_t *s);
 void softuart_tx_array(const uint8_t *array, uint8_t len);
 
 #endif // end _SOFTUART_H_

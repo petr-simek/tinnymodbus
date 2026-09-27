@@ -54,7 +54,7 @@
 #define DS18B20_START_CONVERSION         0x44
 #define DS18B20_READ_SCRATCHPAD          0xbe
 #define BUS                              ONEWIRE_PIN_4
-#define MAX_DEVICES                      0x20
+#define MAX_DEVICES                      0x08
 #define MAX_REPEATS                      20
 
 

@@ -50,42 +50,28 @@
 
 
 #include <avr/io.h>
-#include <avr/interrupt.h>
 
 
 #define SCD41_ADDR 0x62
 
-#define SCD41_CO2  0x00
-#define SCD41_TEMP 0x01
-#define SCD41_HUMI 0x02
-
-#define SCD41_DEFAULT_ADDR 0x62
-#define SCD41_START_PERIODIC_MEASUREMENT 0x21B1
 #define SCD41_READ_MEASUREMENT 0xEC05
 #define SCD41_STOP_PERIODIC_MEASUREMENT 0x3F86
-#define SCD41_SET_TEMPERATURE_OFFSET 0x241D
-#define SCD41_GET_TEMPERATURE_OFFSET 0x2318
-#define SCD41_SET_SENSOR_ALTITUDE 0x2427
-#define SCD41_GET_SENSOR_ALTITUDE 0x2322
 #define SCD41_SET_AMBIENT_PRESSURE 0xE000
 #define SCD41_PERFORM_FORCED_RECALIBRATION 0x362F
-#define SCD41_SET_AUTOMATIC_SELF_CALIBRATION 0x2416
-#define SCD41_GET_AUTOMATIC_SELF_CALIBRATION 0x2313
 #define SCD41_START_LOW_POWER_PERIODIC_MEASUREMENT 0x21AC
 #define SCD41_GET_DATA_READY_STATUS 0xE4B8
-#define SCD41_PERSIST_SETTINGS 0x3615
-#define SCD41_GET_SERIAL_NUMBER 0x3682
-#define SCD41_PERFORM_SELF_TEST 0x3639
-#define SCD41_PERFORM_FACTORY_RESET 0x3632
-#define SCD41_REINIT 0x3646
 
-int32_t scd41ReadValue( uint8_t TYPE );
-void scd41ReadSerial( uint8_t *sn );
-void scd41StartMeasurement( void );
-void scd41StopMeasurement( void );
-void scd41SetAmbientPressure( uint16_t pressure );
-uint16_t scd41PerformForcedCalibration( uint16_t co2_reference );
-
+// start low power periodic measurement (new value every 30 s)
+uint8_t scd41_start( void );
+// 1 if a new measurement is ready
+uint8_t scd41_data_ready( void );
+// co2 in ppm, temp in 0.01 °C, humi in 0.01 %RH, returns 0 on NACK / CRC error
+uint8_t scd41_read( uint16_t *co2, int16_t *temp, int16_t *humi );
+// ambient pressure compensation (hPa), allowed during periodic measurement
+uint8_t scd41_set_pressure( uint16_t pressure );
+// forced recalibration to co2_ref ppm (blocks ~0.9 s)
+// correction in ppm, returns 0 on failure
+uint8_t scd41_frc( uint16_t co2_ref, int16_t *correction );
 
 
 #endif

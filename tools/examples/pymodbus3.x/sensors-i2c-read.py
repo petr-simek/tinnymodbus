@@ -1,4 +1,4 @@
-#!/usr/bin/python
+#!/usr/bin/env python3
 
 """
 /*********************************************************************
@@ -44,186 +44,38 @@
 """
 
 """
-
-  sensor-i2c-read.py (Query all i2c sensors values)
-
+  sensors-i2c-read.py (Query legacy i2c registers, old ESPHome configs)
 """
 
-import sys
-import logging
+import tinny
 
-from pymodbus.constants import Endian
-from pymodbus.payload import BinaryPayloadDecoder
-from pymodbus.payload import BinaryPayloadBuilder
-from pymodbus.client import ModbusSerialClient as ModbusClient
+p = tinny.add_port(tinny.parser('Read the legacy per-sensor registers (0x12xx) kept for old configs.'))
+args = tinny.finish(p.parse_args())
 
+LEGACY = [
+    # addr, name, decode, unit
+    (0x1220, 'BH1750 illuminance', 'float', 'lx'),
+    (0x1250, 'SHT31 temperature', 'float', '°C'),
+    (0x1251, 'SHT31 humidity', 'float', '%RH'),
+    (0x1260, 'SCD41 co2', 'int', 'ppm'),
+    (0x1261, 'SCD41 temperature', 'int100', '°C'),
+    (0x1262, 'SCD41 humidity', 'int100', '%RH'),
+]
 
-
-logging.basicConfig()
-log = logging.getLogger()
-log.setLevel(logging.INFO)
-
-client = ModbusClient(port='/dev/ttyACM0', baudrate=38400, timeout=1.5)
-client.connect()
-
-idslave = 0x01
-
-if len(sys.argv) == 2:
-  try:
-    idslave = int(sys.argv[1])
-  except:
-    print ("usage: %s [idslave]" % sys.argv[0])
-    sys.exit(-1)
-
-print ("0x03 0x0000\n")
-result  = client.read_holding_registers(address=0x0000, count=0x01, slave=idslave)
-decoder = BinaryPayloadDecoder.fromRegisters(result.registers, byteorder=Endian.BIG, wordorder=Endian.BIG)
-print (decoder.decode_16bit_int(), " running mode\n")
-
-print ("")
-
-print ("0x03 0x0001\n")
-result  = client.read_holding_registers(address=0x0001, count=0x02, slave=idslave)
-decoder = BinaryPayloadDecoder.fromRegisters(result.registers, byteorder=Endian.BIG, wordorder=Endian.BIG)
-x = decoder.decode_32bit_int()
-print (''.join(chr((x>>8*(4-byte-1))&0xFF) for byte in range(4)) , " software version \n")
-
-print ("")
-
-print ("0x03 0x0002\n")
-result  = client.read_holding_registers(address=0x0002, count=0x01, slave=idslave)
-decoder = BinaryPayloadDecoder.fromRegisters(result.registers, byteorder=Endian.BIG, wordorder=Endian.BIG)
-print (decoder.decode_16bit_int(), " slave address\n")
-
-# print ("")
-# 
-# print ("0x03 0x0003\n")
-# result  = client.read_holding_registers(address=0x0003, count=0x02, slave=idslave)
-# decoder = BinaryPayloadDecoder.fromRegisters(result.registers, byteorder=Endian.BIG, wordorder=Endian.BIG)
-# print (decoder.decode_32bit_float(), " V (internal)\n")
-# 
-# print ("")
-# 
-# print ("0x03 0x0004\n")
-# result  = client.read_holding_registers(address=0x0004, count=0x02, slave=idslave)
-# decoder = BinaryPayloadDecoder.fromRegisters(result.registers, byteorder=Endian.BIG, wordorder=Endian.BIG)
-# print (decoder.decode_32bit_float(), " C (internal)\n")
-# 
-# print ("")
-# 
-# try:
-# 
-#   print ("0x04 0x1200\n")
-#   result  = client.read_input_registers(address=0x1200, count=0x02, slave=idslave)
-#   decoder = BinaryPayloadDecoder.fromRegisters(result.registers, byteorder=Endian.BIG, wordorder=Endian.BIG)
-#   print (decoder.decode_32bit_float(), " C (sht21)\n")
-# 
-#   print ("")
-# 
-#   print ("0x04 0x1201\n")
-#   result  = client.read_input_registers(address=0x1201, count=0x02, slave=idslave)
-#   decoder = BinaryPayloadDecoder.fromRegisters(result.registers, byteorder=Endian.BIG, wordorder=Endian.BIG)
-#   print (decoder.decode_32bit_float(), " % (sht21)\n")
-# 
-# except:
-# 
-#   print ("No SHT21 found.")
-# 
-# 
-# print ("")
-
-# try:
-# 
-#   print ("0x04 0x1210\n")
-#   result  = client.read_input_registers(address=0x1210, count=0x02, slave=idslave)
-#   decoder = BinaryPayloadDecoder.fromRegisters(result.registers, byteorder=Endian.BIG, wordorder=Endian.BIG)
-#   print (decoder.decode_32bit_float(), " lux VI (si1145)")
-# 
-#   print ("")
-# 
-#   print ("0x04 0x1211\n")
-#   result  = client.read_input_registers(address=0x1211, count=0x02, slave=idslave)
-#   decoder = BinaryPayloadDecoder.fromRegisters(result.registers, byteorder=Endian.BIG, wordorder=Endian.BIG)
-#   print (decoder.decode_32bit_float(), " lux IR (si1145)")
-# 
-#   print ("")
-# 
-#   print ("0x04 0x1212\n")
-#   result  = client.read_input_registers(address=0x1212, count=0x02, slave=idslave)
-#   decoder = BinaryPayloadDecoder.fromRegisters(result.registers, byteorder=Endian.BIG, wordorder=Endian.BIG)
-#   print ("%.2f UV index (si1145)" % decoder.decode_32bit_float())
-# 
-# except:
-# 
-#   print ("No SI1145 found.")
-
-
-# try:
-#
-#   print ("")
-#
-#   print ("0x04 0x1220\n")
-#   result  = client.read_input_registers(address=0x1220, count=0x02, slave=idslave)
-#   decoder = BinaryPayloadDecoder.fromRegisters(result.registers, byteorder=Endian.BIG, wordorder=Endian.BIG)
-#   print (" %f VI lux (bh1750)" % decoder.decode_32bit_float())
-#
-# except:
-#
-#   print ("No BH1750 found.")
-
-# try:
-#   print ("")
-# 
-#   print ("0x04 0x1230\n")
-#   result  = client.read_input_registers(address=0x1230, count=0x02, slave=idslave)
-#   decoder = BinaryPayloadDecoder.fromRegisters(result.registers, byteorder=Endian.BIG, wordorder=Endian.BIG)
-#   val = float(decoder.decode_32bit_int())
-#   print (" %.2f C (bmp280)" % (val/100))
-# 
-#   print ("")
-# 
-#   print ("0x04 0x1231\n")
-#   result  = client.read_input_registers(address=0x1231, count=0x02, slave=idslave)
-#   decoder = BinaryPayloadDecoder.fromRegisters(result.registers, byteorder=Endian.BIG, wordorder=Endian.BIG)
-#   val = float(decoder.decode_32bit_int())
-#   print (" %.2f hPa (bmp280)" % (val/100))
-# 
-#   print ("")
-# 
-# except:
-# 
-#   print ("No BMP280 found.")
-# 
-# try:
-#   print ("")
-# 
-#   print ("0x04 0x1240\n")
-#   result  = client.read_input_registers(address=0x1240, count=0x02, slave=idslave)
-#   decoder = BinaryPayloadDecoder.fromRegisters(result.registers, byteorder=Endian.BIG, wordorder=Endian.BIG)
-#   val = float(decoder.decode_32bit_int())
-#   print (" %.2f C (bme280)" % (val/100))
-# 
-#   print ("")
-# 
-#   print ("0x04 0x1241\n")
-#   result  = client.read_input_registers(address=0x1241, count=0x02, slave=idslave)
-#   decoder = BinaryPayloadDecoder.fromRegisters(result.registers, byteorder=Endian.BIG, wordorder=Endian.BIG)
-#   val = float(decoder.decode_32bit_int())
-#   print (" %.2f hPa (bme280)" % (val/100))
-# 
-#   print ("")
-# 
-#   print ("0x04 0x1242\n")
-#   result  = client.read_input_registers(address=0x1242, count=0x02, slave=idslave)
-#   decoder = BinaryPayloadDecoder.fromRegisters(result.registers, byteorder=Endian.BIG, wordorder=Endian.BIG)
-#   val = float(decoder.decode_32bit_int())
-#   print (" %.2f %%RH (bme280)" % (val/100))
-# 
-#   print ("")
-# 
-# except:
-# 
-#   print ("No BME280 found.")
-
-
-client.close()
+client = tinny.connect(args.port)
+try:
+    for addr, name, decode, unit in LEGACY:
+        try:
+            regs = tinny.read_input(client, args.idslave, addr, 2)
+        except tinny.TinnyError:
+            print('0x%04x %-20s: not in this firmware variant' % (addr, name))
+            continue
+        if decode == 'float':
+            v = tinny.to_float(regs)
+            text = '---' if v != v else '%.2f %s' % (v, unit)
+        else:
+            v = tinny.to_int32(regs)
+            text = '%.2f %s' % (v / 100, unit) if decode == 'int100' else '%d %s' % (v, unit)
+        print('0x%04x %-20s: %s' % (addr, name, text))
+finally:
+    client.close()

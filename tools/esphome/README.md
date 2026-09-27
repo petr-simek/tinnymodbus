@@ -1,174 +1,115 @@
 # ESPHome Modbus Flasher
 
-This implementation converts the functionality of Python/C++ tools for flashing over Modbus RTU into ESPHome.
+ESP32 + RS485 converter that flashes tinnymodbus satellites over the bus and reads
+the selected satellite. Built on the `tinny_flasher` external component
+(`components/tinny_flasher`), tested with ESPHome 2026.9.
 
 ## Features
 
-- **Mode Switching**: Boot mode (9600 baud) ↔ Main mode (38400 baud)
-- **Firmware Flashing**: Upload Intel HEX file via Modbus RTU
-- **Home Assistant Control**: Buttons for all operations
-- **Configurable Slave ID**: Set target Modbus device
+- **Flash firmware** of any variant (`sht`, `ds`, `co2`) into a satellite chosen in Home Assistant
+- Firmware is embedded at compile time straight from `main_<variant>.hex`, no conversion step
+- Non-blocking: runs as a state machine on the ESPHome modbus queue, ~12 s per satellite
+- Finds the bootloader's real baud rate (9600 +-5 %, see below), retries lost pages,
+  verifies version and variant after the flash
+- Manual **Switch to boot / main mode** to recover a satellite stuck in the bootloader
+- Reads the selected satellite: temperature, humidity, CO2, illuminance, version, variant
 
-## Installation
+## Build
 
-### 1. Prepare Firmware Data
+1. Build all firmware variants (same version for all of them):
 
-Convert your `main.hex` file to C++ array:
-
-```bash
-python3 hex_to_cpp.py ../../main.hex
-```
-
-This will create `firmware_data.cpp` file containing the firmware as a C++ array.
-
-### 2. File Structure
-
-Your ESPHome config directory must contain:
-
-```
-esphome/
-├── modbus-flasher.yaml       # Main configuration
-├── modbus_flasher.h          # Custom component
-├── firmware_data.cpp         # Generated firmware (from step 1)
-└── secrets.yaml              # WiFi passwords, API keys, etc.
-```
-
-### 3. Configure secrets.yaml
-
-Create `secrets.yaml` with your credentials:
-
-```yaml
-wifi_ssid: "YourWiFi"
-wifi_password: "password"
-ap_password: "fallback-password"
-api_key: "your-32-char-api-encryption-key"
-ota_password: "ota-password"
-```
-
-### 4. Hardware Connection
-
-Connect ESP32 to RS485 converter:
-
-- **TX** (GPIO17) → RS485 TX/DI
-- **RX** (GPIO16) → RS485 RX/RO
-- **GND** → RS485 GND
-
-If using different pins, modify in `modbus-flasher.yaml`:
-
-```yaml
-uart:
-  tx_pin: GPIO17  # change as needed
-  rx_pin: GPIO16  # change as needed
-```
-
-### 5. Compile and Upload
-
-```bash
-esphome compile modbus-flasher.yaml
-esphome upload modbus-flasher.yaml
-```
-
-## Usage
-
-### In Home Assistant
-
-After uploading to ESP32, the following entities will appear:
-
-#### Input Number
-- **Modbus Slave ID**: Set target device ID (1-255)
-
-#### Buttons
-- **Switch to Boot Mode**: Switch device to bootloader mode
-- **Switch to Main Mode**: Switch device back to main mode
-- **Flash Firmware**: Execute complete flash sequence
-
-#### Text Sensor
-- **Flash Status**: Display current flashing status
-
-### Flashing Procedure
-
-1. **Set Slave ID** of the device you want to flash (default is 1)
-2. **Press "Flash Firmware"** - this automatically:
-   - Switches device to boot mode (38400 → 9600 baud)
-   - Uploads firmware via Modbus
-   - Switches device back to main mode (9600 → 38400 baud)
-
-### Manual Mode Switching
-
-If you only need to switch modes:
-- **Switch to Boot Mode**: To enter bootloader mode
-- **Switch to Main Mode**: To return to normal operation
-
-## Firmware Updates
-
-When you have a new `main.hex`:
-
-1. Generate new `firmware_data.cpp`:
    ```bash
-   python3 hex_to_cpp.py ../main.hex
+   ./make.sh all        # repo root -> main_sht.hex, main_ds.hex, main_co2.hex
    ```
 
-2. Recompile and upload ESPHome:
+2. Create `secrets.yaml` from `secrets.yaml.example`.
+
+3. Check the RS485 pins in the `substitutions` of `modbus-flasher.yaml`
+   (default TX GPIO17, RX GPIO16; add `flow_control_pin` to `modbus:` if your
+   converter needs DE/RE).
+
+4. Compile and upload:
+
    ```bash
-   esphome upload modbus-flasher.yaml
+   esphome run modbus-flasher.yaml
    ```
 
-3. New firmware is now embedded in ESP32 and ready to deploy to Modbus devices
+After changing the satellite firmware run `./make.sh all` again and re-upload the flasher.
 
-## Technical Details
+## Usage (Home Assistant)
 
-### Modbus Protocol
+| Entity | |
+| --- | --- |
+| **Modbus Slave ID** | satellite to read / flash |
+| **Firmware** | variant to flash (`sht`, `ds`, `co2`) |
+| **Flash firmware** | switch to bootloader, write, start main app, verify |
+| **Abort flash** | stop, bus goes back to 38400 baud |
+| **Switch to boot / main mode** | manual mode switch (recovery) |
+| **Flash status** / **Flash progress** | `OK, version 0.68, variant sht` or `Error: ...` |
+| Temperature, Humidity, CO2, Illuminance, Software version, Firmware variant | values of the selected satellite |
 
-The component implements Modbus RTU protocol with the following parameters:
+If a flash fails midway the satellite stays in the bootloader (it only answers at
+9600 baud). Just press **Flash firmware** again, the flasher finds the bootloader
+itself, or **Switch to main mode** if the old application is still intact.
 
-**Boot mode (bootloader):**
-- Baudrate: 9600
-- Function code: 0x10 (Write Multiple Registers)
-- Data: 32 bytes per packet
+## Using the component on another board
 
-**Main mode (application):**
-- Baudrate: 38400
-- Function code: 0x06 (Write Single Register)
-- Switching: write to register 0x0000
+The component works on any ESPHome node that owns the RS485 bus, so the satellites
+can be flashed in place. List the node's `modbus_controller`s under `pause:`, they
+are stopped while flashing (the bus runs at 9600 baud then):
 
-### Mode Switching
+```yaml
+external_components:
+  - source:
+      type: local
+      path: /path/to/tinnymodbus/tools/esphome/components
+    components: [tinny_flasher]
 
-- **To Boot**: Write value `0x0001` to register `0x0000` at 38400 baud
-- **To Main**: Write value `0x0000` to register `0x0000` at 9600 baud
+tinny_flasher:
+  id: flasher
+  modbus_id: rs485_bus
+  uart_id: rs485
+  firmwares:
+    sht: /path/to/tinnymodbus/main_sht.hex
+  pause: [a1, a1_slow, a2, a2_slow]
+  status:
+    name: "Satellite flash status"
+```
 
-### Flash Sequence
+and call `id(flasher).flash(address, "sht")` from a button. ESPHome's default
+`turnaround_time` of 600 ms makes the flash take ~90 s, lower it on the `modbus:`
+hub to speed it up.
 
-1. Firmware is sent in 32-byte packets
-2. Each packet contains:
-   - Slave ID
-   - Function code (0x10)
-   - Starting address
-   - Number of registers (16 = 32 bytes)
-   - Data (32 bytes)
-   - CRC16 (Modbus RTU)
-3. After each packet, wait for response
-4. Base address increments by 32 after each packet
+## Protocol
 
-## Troubleshooting
+**Main app** (38400 baud): write `0x0001` to holding register `0x0000` (fc 0x06),
+the satellite answers and jumps into the bootloader.
 
-### Device Not Responding
-- Check RS485 wiring
-- Verify correct Slave ID
-- Check if device is powered
+**Bootloader** (9600 baud):
 
-### Flash Failed
-- Ensure device is in boot mode
-- Check RS485 signal quality
-- Increase delay between packets in `modbus_flasher.h` (default 50ms)
+- fc 0x03 register `0x0000` returns `1` (boot mode), `0x0001` the loader version
+- pages of 32 bytes: `addr 0x10 page_hi page_lo 0x00 0x10 <32 bytes> crc` - a
+  non-standard fc 0x10 **without** the byte count field (40 bytes), answered with
+  the usual 8 byte echo. Page addresses are flash byte addresses `0x0000-0x1BE0`.
+- write `0x0000` to register `0x0000` (fc 0x06) starts the main app
 
-### Wrong Baudrate
-- Boot mode: 9600 baud
-- Main mode: 38400 baud
-- ESP automatically switches, but you can modify in YAML
+### Bootloader baud rate
 
-## Notes
+The bootloader talks through a cycle counted software UART running at 1 MHz, so its
+baud rate follows the internal RC oscillator of the ATtiny85. A satellite measured
+on the bench answered reliably only around 9500 baud, plain 9600 failed. The
+flasher therefore tries 9600 and then +-1..5 %, accepts a rate only after the boot
+mode read and three full size (40 byte) page frames to the protected loader area
+0x1C00 (refused with exception 2, nothing is written - short frames alone pass at
+rates where pages already fail) and switches to the next rate if a page fails later.
+The found rate is remembered until reboot and shown in the status.
 
-- Flashing can take several seconds to minutes (depends on firmware size)
-- Device is unavailable during flashing
-- Firmware is stored in ESP32 flash memory, so you can flash repeatedly without access to the original HEX file
-- For larger firmware (>32 kB), a larger ESP32 with more flash memory may be needed
+## Component API
+
+| Method | |
+| --- | --- |
+| `flash(address, "variant")` | full flash sequence |
+| `enter_boot(address)` / `leave_boot(address)` | manual mode switch |
+| `abort()` | stop a running operation |
+| `set_target(address)` | satellite to poll |
+| `is_busy()` | a flash / mode switch is running |
