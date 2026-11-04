@@ -27,9 +27,9 @@ VARIANT=sht
 KEEP_EEPROM=0
 for arg in "$@"; do
     case "$arg" in
-        sht|ds|co2)    VARIANT=$arg ;;
-        --keep-eeprom) KEEP_EEPROM=1 ;;
-        *) echo "Usage: $0 [sht|ds|co2] [--keep-eeprom]"; exit 1 ;;
+        sht|ds|co2|shtds|co2ds) VARIANT=$arg ;;
+        --keep-eeprom)          KEEP_EEPROM=1 ;;
+        *) echo "Usage: $0 [sht|ds|co2|shtds|co2ds] [--keep-eeprom]"; exit 1 ;;
     esac
 done
 

@@ -103,7 +103,7 @@ extern uint8_t EEData[];
 #endif
 
 // software version string
-static const char PROGMEM SWVers[4] = "0.69"; // 4 octet ASCII
+static const char PROGMEM SWVers[4] = "0.70"; // 4 octet ASCII
 
 /*
  * cached measurements (input registers 0x1000-0x1007)
