@@ -12,7 +12,10 @@ the selected satellite. Built on the `tinny_flasher` external component
 - Finds the bootloader's real baud rate (9600 +-5 %, see below), retries lost pages,
   verifies version and variant after the flash
 - Manual **Switch to boot / main mode** to recover a satellite stuck in the bootloader
-- Reads the selected satellite: temperature, humidity, CO2, illuminance, version, variant
+- **Change the modbus address** of a satellite (new address is probed first, must be free)
+- **Calibration offsets** (temperature / humidity) of the selected satellite
+- Reads the selected satellite: temperature, humidity, CO2, illuminance, DS18B20, version,
+  variant, and every `slow_every` polls Vcc, chip temperature, offsets, stored address, I2C scan
 
 ## Build
 
@@ -110,6 +113,17 @@ The found rate is remembered until reboot and shown in the status.
 | --- | --- |
 | `flash(address, "variant")` | full flash sequence |
 | `enter_boot(address)` / `leave_boot(address)` | manual mode switch |
+| `change_address(address, new_address)` | probe `new_address` (must not answer), write holding `0x0001`, read back holding `0x0002` at the new address; the target follows, `on_address_changed` fires with the new address |
+| `check_address(address)` | read variant + version from `address`, result in `address_check` (also runs after `change_address()`, which additionally checks that the old address went silent) |
+| `scan(first, last)` | look for satellites at `first..last`, `scan_result` lists them grouped by variant + version (`sht 0.70: 1,2,5 \| ds 0.70: 7`), `scan_count` their number, each one is also logged |
+| `set_temperature_offset(x)` / `set_humidity_offset(x)` | write the offset (-12.8..12.7, 0.1 steps) of the target |
 | `abort()` | stop a running operation |
 | `set_target(address)` | satellite to poll |
-| `is_busy()` | a flash / mode switch is running |
+| `is_busy()` | a flash / mode switch / address change / register write is running |
+
+Optional entities besides `status`, `progress`, `temperature`, `humidity`, `co2`,
+`illuminance`, `dallas`, `version`, `variant`: `vcc`, `chip_temperature`,
+`temperature_offset`, `humidity_offset`, `slave_address` (sensors) and `i2c_scan`
+(text sensor, e.g. `0x23 0x44` for SHT31 + BH1750), `address_check` (text sensor,
+`OK 1 -> 5: sht 0.70, 1 silent`, `WARN ... old address 1 still answers (duplicate?)` or `FAIL ...`), read every `slow_every` updates
+(default 6).

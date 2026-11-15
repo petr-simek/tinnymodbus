@@ -4,6 +4,7 @@
 #include "esphome/core/log.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 namespace esphome::tinny_flasher {
@@ -25,6 +26,25 @@ static constexpr uint16_t BOOT_CHECK_ADDRESS = 0x1C00;
 // as accurate as the internal RC oscillator
 static const float BOOT_BAUD_FACTORS[] = {1.00f, 0.99f, 0.98f, 1.01f, 0.97f, 1.02f, 0.96f, 1.03f, 0.95f};
 static constexpr uint32_t MAIN_SETTLE_MS = 1000;
+// a free address must stay silent, one retry against a lost frame
+static constexpr uint8_t ADDR_PROBE_TRIES = 2;
+
+// diagnostic registers read every slow_every_ updates (see MODBUS.md)
+struct SlowRead {
+  bool holding;
+  uint16_t address;
+  uint8_t count;
+};
+enum SlowStep : uint8_t { SLOW_VCC, SLOW_CHIP_TEMP, SLOW_TEMP_OFFSET, SLOW_HUMI_OFFSET, SLOW_ADDRESS, SLOW_I2C_SCAN };
+static const SlowRead SLOW_READS[] = {
+    {true, 0x0003, 2},   // Vcc, FP32
+    {true, 0x0004, 2},   // chip temperature, FP32
+    {true, 0x0011, 1},   // temperature offset, int8 0.1 °C
+    {true, 0x0021, 1},   // humidity offset, int8 0.1 %RH
+    {true, 0x0002, 1},   // slave address from EEPROM
+    {false, 0x1200, 4},  // I2C scan, first 4 answering addresses
+};
+static constexpr uint8_t SLOW_COUNT = sizeof(SLOW_READS) / sizeof(SLOW_READS[0]);
 
 // firmware variant in the high byte of input register 0x1000 (see MODBUS.md)
 static const char *variant_name(uint8_t variant) {
@@ -67,6 +87,7 @@ void TinnyFlasher::apply_target_() {
   this->set_address(this->target_);
   this->response_.clear();
   this->publish_block_(false);
+  this->clear_slow_();
   if (this->version_sensor_ != nullptr)
     this->version_sensor_->publish_state("");
   if (this->variant_sensor_ != nullptr)
@@ -111,6 +132,94 @@ void TinnyFlasher::publish_block_(bool valid) {
     this->variant_sensor_->publish_state(variant_name(this->response_[2]));
 }
 
+void TinnyFlasher::clear_slow_() {
+  this->slow_countdown_ = 0;
+  for (auto *s : {this->vcc_sensor_, this->chip_temperature_sensor_, this->temperature_offset_sensor_,
+                  this->humidity_offset_sensor_, this->address_sensor_}) {
+    if (s != nullptr)
+      s->publish_state(NAN);
+  }
+  if (this->i2c_scan_sensor_ != nullptr)
+    this->i2c_scan_sensor_->publish_state("");
+}
+
+void TinnyFlasher::monitor_slow_next_() {
+  // indexed by SlowStep, the I2C scan is a text sensor
+  sensor::Sensor *const sensors[] = {this->vcc_sensor_, this->chip_temperature_sensor_,
+                                     this->temperature_offset_sensor_, this->humidity_offset_sensor_,
+                                     this->address_sensor_, nullptr};
+  for (; this->slow_step_ < SLOW_COUNT; this->slow_step_++) {
+    const bool used = this->slow_step_ == SLOW_I2C_SCAN ? this->i2c_scan_sensor_ != nullptr
+                                                        : sensors[this->slow_step_] != nullptr;
+    if (!used)
+      continue;
+    const SlowRead &r = SLOW_READS[this->slow_step_];
+    this->enter_(State::MONITOR_SLOW);
+    if (r.holding) {
+      this->read_holding_registers(r.address, r.count);
+    } else {
+      this->read_input_registers(r.address, r.count);
+    }
+    return;
+  }
+  this->enter_(State::IDLE);
+}
+
+void TinnyFlasher::publish_slow_(uint8_t step, bool valid) {
+  const SlowRead &r = SLOW_READS[step];
+  valid = valid && this->response_.size() >= 2u + 2u * r.count;
+  auto reg = [this](int i) -> uint16_t { return (this->response_[2 + 2 * i] << 8) | this->response_[3 + 2 * i]; };
+  auto fp32 = [&]() -> float {
+    const uint32_t u = ((uint32_t) reg(0) << 16) | reg(1);
+    float f;
+    memcpy(&f, &u, sizeof(f));
+    return f;
+  };
+  auto pub = [](sensor::Sensor *s, float v) {
+    if (s != nullptr)
+      s->publish_state(v);
+  };
+  switch (step) {
+    case SLOW_VCC:
+      pub(this->vcc_sensor_, valid ? fp32() : NAN);
+      break;
+    case SLOW_CHIP_TEMP:
+      pub(this->chip_temperature_sensor_, valid ? fp32() : NAN);
+      break;
+    case SLOW_TEMP_OFFSET:
+      // int8 offset, the high byte is 0x00 or sign extended depending on firmware
+      pub(this->temperature_offset_sensor_, valid ? (int8_t) (reg(0) & 0xFF) / 10.0f : NAN);
+      break;
+    case SLOW_HUMI_OFFSET:
+      pub(this->humidity_offset_sensor_, valid ? (int8_t) (reg(0) & 0xFF) / 10.0f : NAN);
+      break;
+    case SLOW_ADDRESS:
+      pub(this->address_sensor_, valid ? (float) (reg(0) & 0xFF) : NAN);
+      break;
+    case SLOW_I2C_SCAN: {
+      if (this->i2c_scan_sensor_ == nullptr)
+        break;
+      if (!valid) {
+        this->i2c_scan_sensor_->publish_state("n/a");
+        break;
+      }
+      std::string found;
+      for (int i = 0; i < r.count; i++) {
+        const uint8_t a = reg(i) & 0xFF;
+        if (a == 0)
+          continue;
+        char buf[8];
+        snprintf(buf, sizeof(buf), "%s0x%02X", found.empty() ? "" : " ", a);
+        found += buf;
+      }
+      this->i2c_scan_sensor_->publish_state(found.empty() ? "none" : found);
+      break;
+    }
+    default:
+      break;
+  }
+}
+
 void TinnyFlasher::dump_config() {
   ESP_LOGCONFIG(TAG,
                 "Tinny flasher:\n"
@@ -137,6 +246,128 @@ bool TinnyFlasher::flash(uint8_t address, const std::string &name) {
     return false;
   }
   return this->start_(Mode::FLASH, address, fw);
+}
+
+bool TinnyFlasher::scan(uint8_t first, uint8_t last) {
+  if (first == 0 || last > 247 || first > last) {
+    this->status_("Error: invalid scan range " + std::to_string(first) + "-" + std::to_string(last));
+    return false;
+  }
+  if (this->is_busy()) {
+    ESP_LOGW(TAG, "Busy, request ignored");
+    return false;
+  }
+  this->scan_first_ = first;
+  this->scan_last_ = last;
+  return this->start_(Mode::SCAN, this->target_, nullptr);
+}
+
+void TinnyFlasher::scan_next_() {
+  if (this->scan_address_ > this->scan_last_) {
+    this->scan_done_();
+    return;
+  }
+  const unsigned total = this->scan_last_ - this->scan_first_ + 1;
+  const unsigned done = this->scan_address_ - this->scan_first_;
+  this->progress_(100.0f * done / total);
+  this->status_("Scanning " + std::to_string(this->scan_address_) + " (" + std::to_string(this->scan_first_) + "-" +
+                std::to_string(this->scan_last_) + "), found " + std::to_string(this->scan_hits_.size()));
+  this->set_address(this->scan_address_);
+  this->enter_(State::SCAN_VARIANT);
+  this->read_input_registers(0x1000, 1);
+}
+
+void TinnyFlasher::scan_done_() {
+  this->progress_(100);
+  // grouped by variant + version: "sht 0.70: 1,2,5 | ds 0.70: 7"
+  std::vector<std::pair<std::string, std::string>> groups;
+  for (const auto &hit : this->scan_hits_) {
+    ESP_LOGI(TAG, "Scan: satellite %u, variant %s, version %s", hit.address, hit.variant.c_str(),
+             hit.version.c_str());
+    const std::string key = hit.variant + " " + hit.version;
+    auto it = std::find_if(groups.begin(), groups.end(), [&](const auto &g) { return g.first == key; });
+    if (it == groups.end()) {
+      groups.emplace_back(key, std::to_string(hit.address));
+    } else {
+      it->second += "," + std::to_string(hit.address);
+    }
+  }
+  std::string result;
+  for (const auto &g : groups) {
+    if (!result.empty())
+      result += " | ";
+    result += g.first + ": " + g.second;
+  }
+  if (result.empty())
+    result = "none";
+  // Home Assistant cuts states at 255 characters
+  if (result.size() > 250)
+    result = result.substr(0, 247) + "...";
+  if (this->scan_result_sensor_ != nullptr)
+    this->scan_result_sensor_->publish_state(result);
+  if (this->scan_count_sensor_ != nullptr)
+    this->scan_count_sensor_->publish_state(this->scan_hits_.size());
+  this->set_address(this->target_);
+  this->finish_("Scan " + std::to_string(this->scan_first_) + "-" + std::to_string(this->scan_last_) + ": " +
+                std::to_string(this->scan_hits_.size()) + " found");
+}
+
+bool TinnyFlasher::check_address(uint8_t address) {
+  if (this->is_busy()) {
+    ESP_LOGW(TAG, "Busy, request ignored");
+    return false;
+  }
+  return this->start_(Mode::CHECK_ADDRESS, address, nullptr);
+}
+
+void TinnyFlasher::address_check_(const std::string &message) {
+  if (this->address_check_sensor_ != nullptr)
+    this->address_check_sensor_->publish_state(message);
+}
+
+bool TinnyFlasher::change_address(uint8_t address, uint8_t new_address) {
+  if (new_address == 0 || new_address > 247) {
+    this->status_("Error: invalid new address " + std::to_string(new_address));
+    return false;
+  }
+  if (new_address == address) {
+    this->status_("Error: new address is the same as the old one");
+    return false;
+  }
+  if (this->is_busy()) {
+    ESP_LOGW(TAG, "Busy, request ignored");
+    return false;
+  }
+  this->new_address_ = new_address;
+  return this->start_(Mode::SET_ADDRESS, address, nullptr);
+}
+
+static bool offset_value(float offset, uint16_t *value) {
+  if (std::isnan(offset))
+    return false;
+  const long v = lroundf(offset * 10.0f);
+  if (v < -128 || v > 127)
+    return false;
+  *value = (uint16_t) (int16_t) v;  // sign extended, the firmware takes 0x00xx or 0xFFxx
+  return true;
+}
+
+bool TinnyFlasher::set_temperature_offset(float offset) {
+  if (this->is_busy() || !offset_value(offset, &this->write_value_)) {
+    ESP_LOGW(TAG, "Temperature offset %.1f not written (busy or out of range)", offset);
+    return false;
+  }
+  this->write_register_ = 0x0011;
+  return this->start_(Mode::WRITE_REGISTER, this->target_, nullptr);
+}
+
+bool TinnyFlasher::set_humidity_offset(float offset) {
+  if (this->is_busy() || !offset_value(offset, &this->write_value_)) {
+    ESP_LOGW(TAG, "Humidity offset %.1f not written (busy or out of range)", offset);
+    return false;
+  }
+  this->write_register_ = 0x0021;
+  return this->start_(Mode::WRITE_REGISTER, this->target_, nullptr);
 }
 
 bool TinnyFlasher::enter_boot(uint8_t address) { return this->start_(Mode::ENTER_BOOT, address, nullptr); }
@@ -167,7 +398,8 @@ bool TinnyFlasher::start_(Mode mode, uint8_t address, const Firmware *firmware) 
   this->version_.clear();
   this->flash_start_ = millis();
   this->last_percent_ = -1;
-  this->progress_(0);
+  if (mode == Mode::FLASH)
+    this->progress_(0);
 
   if (mode == Mode::FLASH) {
     ESP_LOGI(TAG, "Flashing '%s' (%u bytes) into satellite %u", firmware->name, (unsigned) firmware->size, address);
@@ -231,6 +463,7 @@ void TinnyFlasher::loop() {
           this->variant_sensor_->publish_state("no answer");
         if (this->version_sensor_ != nullptr)
           this->version_sensor_->publish_state("");
+        this->clear_slow_();
         this->enter_(State::IDLE);
         break;
       }
@@ -248,7 +481,35 @@ void TinnyFlasher::loop() {
       }
       if (result == Result::OK && this->response_.size() >= 6 && this->version_sensor_ != nullptr)
         this->version_sensor_->publish_state(std::string(reinterpret_cast<const char *>(&this->response_[2]), 4));
-      this->enter_(State::IDLE);
+      if (this->slow_countdown_ > 0) {
+        this->slow_countdown_--;
+        this->enter_(State::IDLE);
+        break;
+      }
+      this->slow_countdown_ = this->slow_every_ - 1;
+      this->slow_step_ = 0;
+      this->monitor_slow_next_();
+      break;
+
+    case State::MONITOR_SLOW:
+      if (result == Result::NONE)
+        break;
+      if (this->target_pending_) {
+        this->enter_(State::IDLE);
+        this->apply_target_();
+        break;
+      }
+      if (result == Result::NO_RESPONSE) {
+        // satellite went away, the next block poll reports it
+        this->slow_countdown_ = 0;
+        this->enter_(State::IDLE);
+        break;
+      }
+      // 0x06 busy: I2C scan while a DS18B20 converts, keep the last value
+      if (!(result == Result::EXCEPTION && this->exception_ == modbus::ExceptionCode::SERVER_DEVICE_BUSY))
+        this->publish_slow_(this->slow_step_, result == Result::OK);
+      this->slow_step_++;
+      this->monitor_slow_next_();
       break;
 
     case State::DRAIN:
@@ -258,7 +519,34 @@ void TinnyFlasher::loop() {
           this->fail_("modbus queue did not drain");
         break;
       }
-      if (this->mode_ == Mode::LEAVE_BOOT) {
+      if (this->mode_ == Mode::SET_ADDRESS) {
+        this->set_baud_(this->main_baud_);
+        this->status_("Checking address " + std::to_string(this->new_address_) + " is free");
+        this->set_address(this->new_address_);
+        this->enter_(State::ADDR_PROBE);
+        this->read_holding_registers(0x0002, 1);
+      } else if (this->mode_ == Mode::SCAN) {
+        this->set_baud_(this->main_baud_);
+        this->scan_hits_.clear();
+        this->scan_address_ = this->scan_first_;
+        this->last_percent_ = -1;
+        if (this->scan_result_sensor_ != nullptr)
+          this->scan_result_sensor_->publish_state("scanning...");
+        this->scan_next_();
+      } else if (this->mode_ == Mode::CHECK_ADDRESS) {
+        this->set_baud_(this->main_baud_);
+        this->status_("Checking address " + std::to_string(this->target_));
+        this->address_check_("checking " + std::to_string(this->target_) + "...");
+        this->old_address_ = 0;
+        this->old_answers_ = false;
+        this->enter_(State::CHECK_VARIANT);
+        this->read_input_registers(0x1000, 1);
+      } else if (this->mode_ == Mode::WRITE_REGISTER) {
+        this->set_baud_(this->main_baud_);
+        this->status_("Writing register");
+        this->enter_(State::REG_WRITE);
+        this->write_single_register(this->write_register_, this->write_value_);
+      } else if (this->mode_ == Mode::LEAVE_BOOT) {
         this->status_("Searching bootloader");
         this->set_baud_(this->boot_bauds_[0]);
         this->enter_(State::BOOT_SETTLE);
@@ -405,6 +693,158 @@ void TinnyFlasher::loop() {
         this->version_sensor_->publish_state(this->version_);
       break;
     }
+
+    case State::ADDR_PROBE:
+      if (result == Result::NONE)
+        break;
+      if (result != Result::NO_RESPONSE) {
+        this->set_address(this->target_);
+        this->fail_("address " + std::to_string(this->new_address_) + " is already used");
+        break;
+      }
+      this->status_("Changing address " + std::to_string(this->target_) + " -> " +
+                    std::to_string(this->new_address_));
+      this->set_address(this->target_);
+      this->enter_(State::ADDR_WRITE);
+      this->write_single_register(0x0001, this->new_address_);
+      break;
+
+    case State::ADDR_WRITE:
+      if (result == Result::NONE)
+        break;
+      if (result == Result::EXCEPTION) {
+        char buf[48];
+        snprintf(buf, sizeof(buf), "address change refused (exception 0x%02X)", static_cast<uint8_t>(this->exception_));
+        this->fail_(buf);
+        break;
+      }
+      // a lost echo does not mean the write failed, the read back decides
+      this->set_address(this->new_address_);
+      this->enter_(State::ADDR_VERIFY);
+      this->read_holding_registers(0x0002, 1);
+      break;
+
+    case State::ADDR_VERIFY: {
+      if (result == Result::NONE)
+        break;
+      const uint8_t old_address = this->target_;
+      if (result != Result::OK || this->response_.size() < 4 || this->response_[3] != this->new_address_) {
+        this->set_address(old_address);
+        this->address_check_("FAIL " + std::to_string(old_address) + " -> " + std::to_string(this->new_address_) +
+                             ": no answer at the new address");
+        this->fail_("satellite does not answer at address " + std::to_string(this->new_address_));
+        break;
+      }
+      // the satellite moved, from now on the target is the new address
+      this->target_ = this->new_address_;
+      this->target_pending_ = false;
+      this->slow_countdown_ = 0;
+      this->old_address_ = old_address;
+      this->address_changed_callback_.call(this->target_);
+      this->status_("Checking address " + std::to_string(old_address) + " is silent");
+      this->set_address(old_address);
+      this->enter_(State::CHECK_OLD);
+      this->read_holding_registers(0x0002, 1);
+      break;
+    }
+
+    case State::CHECK_OLD:
+      if (result == Result::NONE)
+        break;
+      this->old_answers_ = result != Result::NO_RESPONSE;
+      this->status_("Checking address " + std::to_string(this->target_));
+      this->set_address(this->target_);
+      this->enter_(State::CHECK_VARIANT);
+      this->read_input_registers(0x1000, 1);
+      break;
+
+    case State::CHECK_VARIANT:
+      if (result == Result::NONE)
+        break;
+      if (result == Result::NO_RESPONSE) {
+        this->address_check_("FAIL: no answer at " + std::to_string(this->target_));
+        this->fail_("satellite does not answer at address " + std::to_string(this->target_));
+        break;
+      }
+      // firmware without the 0x1000 block answers with an exception, it still answers
+      this->check_variant_ = (result == Result::OK && this->response_.size() >= 4)
+                                 ? std::string(variant_name(this->response_[2]))
+                                 : std::string("old fw");
+      this->enter_(State::CHECK_VERSION);
+      this->read_holding_registers(0x0001, 2);
+      break;
+
+    case State::SCAN_VARIANT:
+      if (result == Result::NONE)
+        break;
+      if (result == Result::NO_RESPONSE) {
+        this->scan_address_++;
+        this->scan_next_();
+        break;
+      }
+      // an exception is an answer too (firmware without the 0x1000 block)
+      this->scan_hits_.push_back({this->scan_address_,
+                                  (result == Result::OK && this->response_.size() >= 4)
+                                      ? std::string(variant_name(this->response_[2]))
+                                      : std::string("old"),
+                                  "?"});
+      this->enter_(State::SCAN_VERSION);
+      this->read_holding_registers(0x0001, 2);
+      break;
+
+    case State::SCAN_VERSION:
+      if (result == Result::NONE)
+        break;
+      if (result == Result::OK && this->response_.size() >= 6)
+        this->scan_hits_.back().version.assign(reinterpret_cast<const char *>(&this->response_[2]), 4);
+      this->scan_address_++;
+      this->scan_next_();
+      break;
+
+    case State::CHECK_VERSION: {
+      if (result == Result::NONE)
+        break;
+      if (result != Result::OK || this->response_.size() < 6) {
+        this->address_check_("FAIL: no version from " + std::to_string(this->target_));
+        this->fail_("satellite does not answer at address " + std::to_string(this->target_));
+        break;
+      }
+      const std::string version(reinterpret_cast<const char *>(&this->response_[2]), 4);
+      std::string msg = "OK ";
+      if (this->old_address_ != 0)
+        msg += std::to_string(this->old_address_) + " -> ";
+      msg += std::to_string(this->target_) + ": " + this->check_variant_ + " " + version;
+      if (this->old_address_ != 0) {
+        if (this->old_answers_) {
+          // a second satellite had the same old address
+          msg = "WARN " + msg.substr(3) + ", old address " + std::to_string(this->old_address_) +
+                " still answers (duplicate?)";
+        } else {
+          msg += ", " + std::to_string(this->old_address_) + " silent";
+        }
+      }
+      this->address_check_(msg);
+      if (this->version_sensor_ != nullptr)
+        this->version_sensor_->publish_state(version);
+      this->finish_(msg);
+      this->update();
+      break;
+    }
+
+    case State::REG_WRITE:
+      if (result == Result::NONE)
+        break;
+      if (result != Result::OK) {
+        char buf[64];
+        snprintf(buf, sizeof(buf), "register 0x%04X not written (%s)", this->write_register_,
+                 result == Result::EXCEPTION ? "exception" : "no answer");
+        this->fail_(buf);
+        break;
+      }
+      this->slow_countdown_ = 0;
+      this->finish_("Register written");
+      this->update();
+      break;
   }
 }
 
@@ -530,6 +970,10 @@ void TinnyFlasher::on_error(std::span<const uint8_t> request_pdu, modbus::Except
   // the boot baud check expects exception 2 for the protected loader area
   if (this->state_ == State::BOOT_CHECK) {
     ESP_LOGV(TAG, "Boot check answered with exception 0x%02X", static_cast<uint8_t>(exception_code));
+  } else if (this->state_ == State::MONITOR_SLOW) {
+    // registers missing in this variant / firmware (e.g. no I2C scan in ds)
+    ESP_LOGD(TAG, "Exception 0x%02X for register 0x%04X", static_cast<uint8_t>(exception_code),
+             SLOW_READS[this->slow_step_].address);
   } else {
     ESP_LOGW(TAG, "Exception 0x%02X for function 0x%02X", static_cast<uint8_t>(exception_code),
              request_pdu.empty() ? 0 : request_pdu[0]);
@@ -546,7 +990,19 @@ bool TinnyFlasher::on_no_response(std::span<const uint8_t> request_pdu) {
       max_tries = BAUD_PROBE_TRIES;
       break;
     case State::VERIFY_VERSION:
+    case State::ADDR_VERIFY:
+    case State::REG_WRITE:
       max_tries = PROBE_TRIES;
+      break;
+    case State::CHECK_VARIANT:
+    case State::CHECK_VERSION:
+    case State::SCAN_VERSION:
+      max_tries = PROBE_TRIES;
+      break;
+    case State::ADDR_PROBE:
+    case State::CHECK_OLD:
+    case State::SCAN_VARIANT:
+      max_tries = ADDR_PROBE_TRIES;
       break;
     case State::WRITE_PAGE:
       max_tries = PAGE_TRIES;

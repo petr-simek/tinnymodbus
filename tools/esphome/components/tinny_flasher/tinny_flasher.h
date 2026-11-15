@@ -41,6 +41,21 @@ class TinnyFlasher : public PollingComponent, public modbus::ModbusClientDevice 
   void set_dallas_sensor(sensor::Sensor *sensor) { this->dallas_sensor_ = sensor; }
   void set_version_sensor(text_sensor::TextSensor *sensor) { this->version_sensor_ = sensor; }
   void set_variant_sensor(text_sensor::TextSensor *sensor) { this->variant_sensor_ = sensor; }
+  void set_vcc_sensor(sensor::Sensor *sensor) { this->vcc_sensor_ = sensor; }
+  void set_chip_temperature_sensor(sensor::Sensor *sensor) { this->chip_temperature_sensor_ = sensor; }
+  void set_temperature_offset_sensor(sensor::Sensor *sensor) { this->temperature_offset_sensor_ = sensor; }
+  void set_humidity_offset_sensor(sensor::Sensor *sensor) { this->humidity_offset_sensor_ = sensor; }
+  void set_address_sensor(sensor::Sensor *sensor) { this->address_sensor_ = sensor; }
+  void set_i2c_scan_sensor(text_sensor::TextSensor *sensor) { this->i2c_scan_sensor_ = sensor; }
+  void set_address_check_sensor(text_sensor::TextSensor *sensor) { this->address_check_sensor_ = sensor; }
+  void set_scan_result_sensor(text_sensor::TextSensor *sensor) { this->scan_result_sensor_ = sensor; }
+  void set_scan_count_sensor(sensor::Sensor *sensor) { this->scan_count_sensor_ = sensor; }
+  /// Diagnostic registers (Vcc, chip temperature, offsets, address, I2C scan) are read every N-th update.
+  void set_slow_every(uint8_t n) { this->slow_every_ = n == 0 ? 1 : n; }
+  /// Called with the new address after change_address() succeeded.
+  template<typename F> void add_on_address_changed_callback(F &&callback) {
+    this->address_changed_callback_.add(std::forward<F>(callback));
+  }
 
   void setup() override;
   void update() override;
@@ -58,9 +73,20 @@ class TinnyFlasher : public PollingComponent, public modbus::ModbusClientDevice 
   bool enter_boot(uint8_t address);
   /// Start the main app of a satellite sitting in the bootloader (e.g. after an interrupted flash).
   bool leave_boot(uint8_t address);
+  /// Change the modbus address of the satellite at `address` to `new_address` (stored in its EEPROM).
+  /// The new address is probed first and must be free; afterwards the target follows the satellite.
+  bool change_address(uint8_t address, uint8_t new_address);
+  /// Check that the satellite at `address` answers (variant + version), result in address_check.
+  /// Runs automatically after change_address(), which also checks that the old address went silent.
+  bool check_address(uint8_t address);
+  /// Look for satellites at the addresses first..last, result in scan_result / scan_count.
+  bool scan(uint8_t first, uint8_t last);
+  /// Calibration offsets of the target satellite (-12.8..12.7, 0.1 steps, stored in its EEPROM).
+  bool set_temperature_offset(float offset);
+  bool set_humidity_offset(float offset);
   /// Stop a running operation, the bus goes back to the main baud rate.
   void abort();
-  bool is_busy() const { return this->state_ > State::MONITOR_VERSION; }
+  bool is_busy() const { return this->state_ >= State::DRAIN; }
 
   // modbus::ModbusClientDevice
   void on_response(std::span<const uint8_t> request_pdu, std::span<const uint8_t> response_pdu) override;
@@ -75,11 +101,13 @@ class TinnyFlasher : public PollingComponent, public modbus::ModbusClientDevice 
     size_t size;
   };
 
-  enum class Mode : uint8_t { FLASH, ENTER_BOOT, LEAVE_BOOT };
+  enum class Mode : uint8_t { FLASH, ENTER_BOOT, LEAVE_BOOT, SET_ADDRESS, CHECK_ADDRESS, WRITE_REGISTER, SCAN };
   enum class State : uint8_t {
     IDLE,
     MONITOR_BLOCK,   // polling: 0x1000 block
     MONITOR_VERSION, // polling: software version
+    MONITOR_SLOW,    // polling: diagnostic registers, step slow_step_ of the SLOW_READS table
+    // everything from here on is an operation (is_busy())
     DRAIN,          // pollers paused, waiting for the hub queue to empty
     TO_BOOT,        // mode switch sent at main baud
     BOOT_SETTLE,    // bus at boot baud, give the bootloader time
@@ -90,6 +118,15 @@ class TinnyFlasher : public PollingComponent, public modbus::ModbusClientDevice 
     MAIN_SETTLE,    // bus at main baud, give the app time to start
     VERIFY_VERSION, // read software version
     VERIFY_VARIANT, // read status register (variant in high byte)
+    ADDR_PROBE,     // new address must stay silent
+    ADDR_WRITE,     // holding 1 = new address, sent to the old address
+    ADDR_VERIFY,    // holding 2 read back from the new address
+    CHECK_OLD,      // after an address change: the old address must be silent
+    CHECK_VARIANT,  // input 0x1000 (variant) from the checked address
+    CHECK_VERSION,  // software version from the checked address
+    SCAN_VARIANT,   // bus scan: input 0x1000 (variant) from scan_address_
+    SCAN_VERSION,   // bus scan: software version from scan_address_
+    REG_WRITE,      // single register write (calibration offsets)
   };
   enum class Result : uint8_t { NONE, OK, EXCEPTION, NO_RESPONSE };
 
@@ -103,10 +140,16 @@ class TinnyFlasher : public PollingComponent, public modbus::ModbusClientDevice 
   void finish_(const std::string &message);
   void fail_(const std::string &message);
   void status_(const std::string &message);
+  void address_check_(const std::string &message);
+  void scan_next_();
+  void scan_done_();
   void progress_(float percent);
   const Firmware *find_firmware_(const std::string &name) const;
   void publish_block_(bool valid);
   void apply_target_();
+  void monitor_slow_next_();
+  void publish_slow_(uint8_t step, bool valid);
+  void clear_slow_();
 
   modbus::ModbusClientHub *hub_{nullptr};
   uart::UARTComponent *uart_{nullptr};
@@ -128,6 +171,35 @@ class TinnyFlasher : public PollingComponent, public modbus::ModbusClientDevice 
   sensor::Sensor *dallas_sensor_{nullptr};
   text_sensor::TextSensor *version_sensor_{nullptr};
   text_sensor::TextSensor *variant_sensor_{nullptr};
+  sensor::Sensor *vcc_sensor_{nullptr};
+  sensor::Sensor *chip_temperature_sensor_{nullptr};
+  sensor::Sensor *temperature_offset_sensor_{nullptr};
+  sensor::Sensor *humidity_offset_sensor_{nullptr};
+  sensor::Sensor *address_sensor_{nullptr};
+  text_sensor::TextSensor *i2c_scan_sensor_{nullptr};
+  text_sensor::TextSensor *address_check_sensor_{nullptr};
+  text_sensor::TextSensor *scan_result_sensor_{nullptr};
+  sensor::Sensor *scan_count_sensor_{nullptr};
+  struct ScanHit {
+    uint8_t address;
+    std::string variant;
+    std::string version;
+  };
+  std::vector<ScanHit> scan_hits_;
+  uint8_t scan_first_{1};
+  uint8_t scan_last_{20};
+  uint8_t scan_address_{1};
+  uint8_t old_address_{0};
+  bool old_answers_{false};
+  std::string check_variant_;
+  CallbackManager<void(uint8_t)> address_changed_callback_;
+
+  uint8_t slow_every_{6};
+  uint8_t slow_countdown_{0};  // 0 = read the diagnostic registers in the next poll
+  uint8_t slow_step_{0};
+  uint8_t new_address_{0};
+  uint16_t write_register_{0};
+  uint16_t write_value_{0};
 
   uint8_t target_{1};
   uint8_t block_len_{8};
